@@ -290,6 +290,14 @@ fn statistics(ui: &mut Ui, app: &App) {
     ]);
 }
 
+/// The right-click line that opens the file's folder.
+pub fn folder_item(ui: &mut Ui, file: &str) {
+    if !file.contains("://") && ui.button("Show in folder").clicked() {
+        crate::platform::show_in_folder(std::path::Path::new(file));
+        ui.close_menu();
+    }
+}
+
 fn playlist(ui: &mut Ui, app: &mut App) {
     ui.horizontal(|ui| {
         if ui.button("Add...").clicked() {
@@ -312,7 +320,9 @@ fn playlist(ui: &mut Ui, app: &mut App) {
                     remove = Some(i);
                 }
                 let label = egui::SelectableLabel::new(i == app.current, file_name(file));
-                if ui.add(label).on_hover_text(file).double_clicked() {
+                let response = ui.add(label).on_hover_text(file);
+                response.context_menu(|ui| folder_item(ui, file));
+                if response.double_clicked() {
                     play = Some(i);
                 }
             });
@@ -630,6 +640,17 @@ fn title_bar(ui: &mut Ui, app: &mut App, pal: Palette) {
             app.go_home(ui.ctx());
         }
         left = area.right() + 12.0;
+        // a clip from the card is playing: the card page is waiting
+        if app.footage.is_some() {
+            let back = Rect::from_min_size(pos2(left - 4.0, rect.center().y - 15.0), vec2(126.0, 30.0));
+            let response = ui.interact(back, egui::Id::new("footage-button"), Sense::click());
+            ui.painter().rect_filled(back, 15.0, if response.hovered() { pal.line } else { pal.hover });
+            ui.painter().text(back.center(), Align2::CENTER_CENTER, "‹  Card footage", egui::FontId::proportional(14.0), pal.ink);
+            if response.clicked() {
+                app.show_footage(ui.ctx());
+            }
+            left = back.right() + 12.0;
+        }
     }
     let name = if watching { app.current_file().map(file_name).unwrap_or_default() } else { "LightPlay".to_string() };
     let nav = !watching && rect.width() >= NAV_IN_TITLE;
@@ -863,29 +884,15 @@ fn video_area(ui: &mut Ui, app: &mut App) {
     }
 }
 
-/// The way to the footage page, or back to it.
+/// On Home, the way back to a video that is still open.
 fn card_pill(ctx: &egui::Context, app: &mut App, pal: Palette, top: f32) {
-    if app.fullscreen {
+    if app.fullscreen || !app.on_home() || app.current_file().is_none() {
         return;
     }
-    let back_to_video = app.on_home() && app.current_file().is_some();
-    let label = if back_to_video {
-        "Back to video".to_string()
-    } else if app.footage.is_some() && app.footage_hidden {
-        "Back to footage".to_string()
-    } else if let (None, false, Some(card)) = (&app.footage, app.on_home(), app.cards.first()) {
-        format!("Card found: {}  ·  Show footage", card.name)
-    } else {
-        return;
-    };
     egui::Area::new(egui::Id::new("card-pill")).anchor(Align2::LEFT_TOP, [12.0, top + 12.0]).show(ctx, |ui| {
-        let text = egui::RichText::new(label).strong().color(pal.on_accent);
+        let text = egui::RichText::new("Back to video").strong().color(pal.on_accent);
         if ui.add(egui::Button::new(text).fill(pal.accent).corner_radius(18.0).min_size(vec2(0.0, 34.0))).clicked() {
-            if back_to_video {
-                app.at_home = false;
-            } else {
-                app.show_footage(ui.ctx());
-            }
+            app.at_home = false;
         }
     });
 }

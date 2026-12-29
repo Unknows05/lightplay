@@ -14,7 +14,7 @@ pub enum Cmd {
     PresetMinimal, PresetCompact, PresetNormal, Fullscreen, Zoom50, Zoom100, Zoom200, OnTop,
     VolumeUp, VolumeDown, Mute, AudioNext, AudioPrev, SubNext, SubPrev, SubToggle,
     AudioDelayUp, AudioDelayDown, SubDelayUp, SubDelayDown, AddFavorite, Options, Shortcuts, About,
-    RecordScreen, RecordCamera, RecordSound, StopRecording, DarkMode, CardFootage,
+    RecordScreen, RecordCamera, RecordSound, StopRecording, DarkMode, CardFootage, ShowInFolder,
 }
 
 const NONE: Modifiers = Modifiers::NONE;
@@ -108,6 +108,7 @@ table! {
     StopRecording, "Stop Recording",;
     DarkMode, "Dark Mode",;
     CardFootage, "Card footage",;
+    ShowInFolder, "Show in folder",;
 }
 
 pub fn entry(cmd: Cmd) -> &'static Entry {

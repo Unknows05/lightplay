@@ -83,6 +83,52 @@ pub fn open_folder(folder: &Path) {
     let _ = Command::new(program).arg(folder).spawn().map(|mut c| std::thread::spawn(move || c.wait()));
 }
 
+/// Open the folder a file is in, with the file picked out where the system can do that.
+pub fn show_in_folder(file: &Path) {
+    let file = file.to_path_buf();
+    std::thread::spawn(move || {
+        if cfg!(windows) {
+            let mut pick = std::ffi::OsString::from("/select,");
+            pick.push(&file);
+            let _ = Command::new("explorer").arg(pick).status();
+        } else if cfg!(target_os = "macos") {
+            let _ = Command::new("open").arg("-R").arg(&file).status();
+        } else {
+            let asked = Command::new("gdbus")
+                .args(["call", "--session", "--dest", "org.freedesktop.FileManager1", "--object-path",
+                    "/org/freedesktop/FileManager1", "--method", "org.freedesktop.FileManager1.ShowItems"])
+                .args([format!("['{}']", file_url(&file)), String::new()])
+                .output();
+            // no file manager that understands it: at least open the folder
+            if !asked.is_ok_and(|o| o.status.success()) {
+                if let Some(folder) = file.parent() {
+                    let _ = Command::new("xdg-open").arg(folder).status();
+                }
+            }
+        }
+    });
+}
+
+fn file_url(path: &Path) -> String {
+    let mut url = String::from("file://");
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) {
+            url.push(byte as char);
+        } else {
+            url.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    url
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn file_links_are_safe_to_quote() {
+        assert_eq!(super::file_url(std::path::Path::new("/a b/it's #1.mp4")), "file:///a%20b/it%27s%20%231.mp4");
+    }
+}
+
 #[cfg(windows)]
 pub fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;

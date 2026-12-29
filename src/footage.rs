@@ -347,6 +347,7 @@ fn tile(ui: &mut Ui, pal: Palette, clip: &mut Clip, item: &Item, act: &mut Optio
     if clip.selected {
         painter.rect_stroke(picture, 10.0, Stroke::new(3.0, pal.accent), egui::StrokeKind::Inside);
     }
+    response.context_menu(|ui| crate::ui::folder_item(ui, &item.path.to_string_lossy()));
     if response.clicked() {
         *act = Some(Act::Play(item.path.clone()));
     }

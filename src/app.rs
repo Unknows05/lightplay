@@ -691,6 +691,11 @@ impl App {
             Shortcuts => self.dialog = Dialog::Shortcuts,
             About => self.dialog = Dialog::About,
             CardFootage => self.show_footage(ctx),
+            ShowInFolder => {
+                if let Some(file) = self.current_file() {
+                    crate::platform::show_in_folder(Path::new(file));
+                }
+            }
             RecordScreen => self.record(Source::Screen),
             RecordCamera => self.record(Source::Camera),
             RecordSound => self.record(Source::Sound),
@@ -723,6 +728,7 @@ impl App {
                     let address = format!("udp://127.0.0.1:{port}");
                     self.mpv.command(&["loadfile", &address, "replace", "profile=low-latency,cache=no"]);
                     self.mpv.set("pause", "no");
+                    self.at_home = false;
                 }
                 self.recording = Some(recording);
                 self.say(format!("Recording {}", source.name()));

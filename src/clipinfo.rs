@@ -97,9 +97,14 @@ pub fn read(item: &Item, sidecar: Option<&Path>) -> Info {
 pub fn thumbnail(path: &Path) -> Option<Vec<u8>> {
     let [w, h] = THUMB;
     let filter = format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:-1:-1");
-    ["1", "0"].into_iter().find_map(|at| {
+    // a second into a video, or its first frame; a still picture cannot be jumped into at all
+    let still = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jpg"));
+    let jumps: &[&[&str]] = if still { &[&[]] } else { &[&["-ss", "1"], &[]] };
+    jumps.iter().find_map(|jump| {
         let out = platform::tool("ffmpeg")
-            .args(["-v", "quiet", "-nostdin", "-threads", "1", "-ss", at, "-i"])
+            .args(["-v", "quiet", "-nostdin", "-threads", "1"])
+            .args(*jump)
+            .arg("-i")
             .arg(path)
             .args(["-frames:v", "1", "-vf", &filter, "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
             .output()
@@ -119,6 +124,20 @@ mod tests {
         // a camera that writes local time but calls it UTC
         let file = parse("2026-12-27T20:00:00").unwrap() - 25200;
         assert_eq!(recorded(None, Some("2026-12-27T20:00:00.000000Z"), file, 25200), ("2026-12-27".into(), "20:00".into()));
+    }
+
+    #[test]
+    fn a_still_picture_gives_a_thumbnail() {
+        let file = std::env::temp_dir().join(format!("lightplay-still-{}.jpg", std::process::id()));
+        let made = platform::tool("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180", "-frames:v", "1"])
+            .arg(&file)
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            return; // no ffmpeg on this machine
+        }
+        assert_eq!(thumbnail(&file).map(|p| p.len()), Some(THUMB[0] * THUMB[1] * 4));
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

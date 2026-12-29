@@ -497,6 +497,7 @@ fn recent_row(ui: &mut Ui, app: &mut App, page: &Home, pal: Palette, play: &mut 
         for d in [vec2(3.5, 3.5), vec2(3.5, -3.5)] {
             painter.line_segment([cross_at - d, cross_at + d], Stroke::new(1.4, if cross.hovered() { pal.ink } else { pal.soft }));
         }
+        response.context_menu(|ui| crate::ui::folder_item(ui, &file));
         if cross.clicked() {
             app.settings.forget_recent(&file);
             app.settings.save();

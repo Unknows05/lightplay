@@ -48,7 +48,7 @@ impl Page {
     pub fn commands(self) -> &'static [Cmd] {
         use Cmd::*;
         match self {
-            Page::Main => &[Open, CardFootage, OpenUrl, SaveImageAuto, DarkMode, Shortcuts],
+            Page::Main => &[Open, ShowInFolder, CardFootage, OpenUrl, SaveImageAuto, DarkMode, Shortcuts],
             Page::Speed => &[RateDown, RateReset, RateUp],
             Page::Audio => &[AudioNext, AudioPrev, AudioDelayUp, AudioDelayDown],
             Page::Subtitles => &[LoadSubtitle, SubToggle, SubNext, SubPrev, SubDelayUp, SubDelayDown],
@@ -212,7 +212,10 @@ fn command_rows(ui: &mut Ui, app: &App, pal: Palette, page: Page, act: &mut Opti
             _ => None,
         };
         // Only offer what makes sense right now.
-        if (cmd == StopRecording) != app.recording.is_some() && matches!(cmd, StopRecording | RecordScreen | RecordCamera | RecordSound) {
+        if cmd == ShowInFolder && app.current_file().is_none_or(|f| f.contains("://")) {
+            continue;
+        }
+        if matches!(cmd, StopRecording | RecordScreen | RecordCamera | RecordSound) && (cmd == StopRecording) == app.recording.is_none() {
             continue;
         }
         let mark = state.map_or(Mark::None, Mark::Switch);
