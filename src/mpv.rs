@@ -153,7 +153,11 @@ fn load_libs() -> Result<Vec<Library>, String> {
         libs.push(open(dir.join(LIBRARY)).map_err(|e| e.to_string())?);
         return Ok(libs);
     }
-    open(PathBuf::from(LIBRARY)).map(|l| vec![l]).map_err(|e| format!("{LIBRARY} not found: {e}"))
+    // Older Linux systems, and the package built on one, have the previous library name.
+    open(PathBuf::from(LIBRARY))
+        .or_else(|e| if cfg!(target_os = "linux") { open(PathBuf::from("libmpv.so.1")).map_err(|_| e) } else { Err(e) })
+        .map(|l| vec![l])
+        .map_err(|e| format!("{LIBRARY} not found: {e}"))
 }
 
 unsafe extern "C" fn proc_trampoline(ctx: *mut c_void, name: *const c_char) -> *mut c_void {

@@ -330,9 +330,41 @@ fn default_player(app: &mut App) {
     app.say(if done { "LightPlay now opens your videos" } else { "Could not change the default player" });
 }
 
+fn add_to_applications(app: &mut App) {
+    match crate::system::install_package() {
+        Ok(()) => app.say("LightPlay is now in your applications"),
+        Err(e) => app.say(format!("Could not add LightPlay: {e}")),
+    }
+}
+
+/// A downloaded single-file package is not in the applications yet: offer once.
+fn ask_install(ctx: &egui::Context, app: &mut App, pal: Palette) {
+    if app.settings.asked_install || crate::platform::package().is_none() || crate::system::installed() {
+        return;
+    }
+    egui::Window::new("Add to your applications?")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.label("Then you can find LightPlay like any other app, without the downloaded file.");
+            ui.horizontal(|ui| {
+                let yes = widgets::primary(ui, pal, "Add LightPlay").clicked();
+                if yes {
+                    add_to_applications(app);
+                }
+                if yes || ui.button("Not now").clicked() {
+                    app.settings.asked_install = true;
+                    app.settings.save();
+                }
+            });
+        });
+}
+
 /// Asked once, on first opening.
 fn ask_default(ctx: &egui::Context, app: &mut App, pal: Palette) {
-    if !crate::platform::LINUX_EXTRAS || app.settings.asked_default || app.footage.is_some() {
+    let waiting = crate::platform::package().is_some() && !crate::system::installed();
+    if !crate::platform::LINUX_EXTRAS || app.settings.asked_default || app.footage.is_some() || waiting {
         return;
     }
     egui::Window::new("Default video player")
@@ -415,6 +447,16 @@ fn dialogs(ctx: &egui::Context, app: &mut App) {
                 }
                 if widgets::switch(ui, pal, &mut app.settings.show_recent, "Show recently played on Home").changed() {
                     app.settings.save();
+                }
+                if crate::platform::package().is_some() {
+                    if !crate::system::installed() {
+                        if ui.button("Add LightPlay to your applications").clicked() {
+                            add_to_applications(app);
+                        }
+                    } else if ui.button("Remove LightPlay from your applications").clicked() {
+                        crate::system::remove_package();
+                        app.say("Removed. Your settings are kept.");
+                    }
                 }
                 if crate::platform::LINUX_EXTRAS && ui.button("Make LightPlay the default video player").clicked() {
                     default_player(app);
@@ -964,6 +1006,7 @@ impl eframe::App for App {
             });
         }
         card_pill(ctx, self, pal, top_height);
+        ask_install(ctx, self, pal);
         ask_default(ctx, self, pal);
         toast(ctx, self, top_height);
         // closing the window must not cut a copy in half

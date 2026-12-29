@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=LightPlay
+GenericName=Media Player
+Comment=Video player with camera card copy and check
+Exec=lightplay %F
+Icon=lightplay
+Terminal=false
+Categories=AudioVideo;Video;Player;
+StartupWMClass=lightplay

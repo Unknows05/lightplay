@@ -10,6 +10,17 @@ use std::process::Command;
 /// Recording, the icon near the clock and choosing the default player are Linux only for now.
 pub const LINUX_EXTRAS: bool = cfg!(target_os = "linux");
 
+/// The single-file Linux package this program is running from, if it is.
+pub fn package() -> Option<PathBuf> {
+    from_env("APPIMAGE").filter(|p| cfg!(target_os = "linux") && p.is_file())
+}
+
+/// The file to start LightPlay with. Inside a package the program itself sits in a temporary folder.
+#[cfg(target_os = "linux")]
+pub fn app_path() -> Option<PathBuf> {
+    package().or_else(|| std::env::current_exe().ok())
+}
+
 pub fn home() -> PathBuf {
     std::env::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }

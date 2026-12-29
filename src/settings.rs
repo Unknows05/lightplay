@@ -35,6 +35,8 @@ pub struct Settings {
     pub footage_camera: String,
     pub card_watch: bool,
     pub asked_default: bool,
+    /// asked to add the single-file package to the applications
+    pub asked_install: bool,
     pub classic_menu: bool,
     pub show_timeline: bool,
     pub show_bar: bool,
@@ -69,6 +71,7 @@ impl Default for Settings {
             footage_camera: String::new(),
             card_watch: true,
             asked_default: false,
+            asked_install: false,
             classic_menu: false,
             show_timeline: true,
             show_bar: true,

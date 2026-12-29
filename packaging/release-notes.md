@@ -1,9 +1,7 @@
-**Early build.** It was built and started by GitHub's machines, but nobody has used it on a real Windows PC or Mac yet.
-Keep your camera card unformatted until you have checked the copied files yourself.
+**Linux (64-bit PC), one file, nothing else to install.**
 
-- **Windows:** run `LightPlay-Setup-*.exe`. Windows may say "Windows protected your PC": choose *More info*, then *Run anyway*.
-- **Mac:** open the `.dmg` for your Mac (`arm64` for Apple silicon, `x86_64` for Intel) and drag LightPlay to Applications.
-  macOS will refuse the first opening; allow it in *System Settings > Privacy & Security > Open Anyway*.
+1. Download `LightPlay-x86_64.AppImage`.
+2. Right-click it > *Properties* > switch on *Executable as Program*.
+3. Double-click it. LightPlay offers to add itself to your applications.
 
-Not in the Windows and Mac builds yet: recording, the card icon near the clock. On Mac, double-clicking a video in Finder
-does not open it: use *Open* or drag the file onto the window.
+Tried automatically on Ubuntu 22.04 and 24.04 and Debian 12 and 13. Windows and Mac are still being developed.

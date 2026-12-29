@@ -17,12 +17,20 @@ mod elsewhere {
     }
     pub fn watch() {}
     pub fn apply_watcher(_on: bool) {}
+    pub fn installed() -> bool {
+        true
+    }
+    pub fn install_package() -> std::io::Result<()> {
+        Ok(())
+    }
+    pub fn remove_package() {}
     pub fn install_watcher() {}
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
     use crate::card::{self, Card};
+    use crate::platform;
     use crate::settings::{home, Settings};
     use ksni::blocking::TrayMethods;
     use std::io::{Read, Seek, Write};
@@ -147,6 +155,69 @@ mod linux {
         std::thread::sleep(Duration::from_millis(400));
     }
 
+    fn share() -> PathBuf {
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share"))
+    }
+
+    fn menu_entry() -> PathBuf {
+        share().join("applications/lightplay.desktop")
+    }
+
+    fn kept_package() -> PathBuf {
+        home().join(".local/bin/LightPlay.AppImage")
+    }
+
+    /// Is LightPlay already among the applications?
+    pub fn installed() -> bool {
+        menu_entry().is_file()
+    }
+
+    /// Keep the downloaded file in a fixed place and list it among the applications.
+    pub fn install_package() -> std::io::Result<()> {
+        let source = platform::package().ok_or(std::io::ErrorKind::NotFound)?;
+        let target = kept_package();
+        let folder = |p: &std::path::Path| p.parent().map_or(Ok(()), std::fs::create_dir_all);
+        folder(&target)?;
+        if source != target {
+            // under another name first: the old one may be running
+            let fresh = target.with_extension("new");
+            std::fs::copy(&source, &fresh)?;
+            std::fs::rename(&fresh, &target)?;
+        }
+        let icons = share().join("icons/hicolor");
+        let icon = icons.join("scalable/apps/lightplay.svg");
+        folder(&icon)?;
+        std::fs::write(&icon, include_bytes!("../assets/lightplay.svg"))?;
+        if icons.join("icon-theme.cache").exists() {
+            let _ = Command::new("gtk-update-icon-cache").args(["-q", "-f", "-t"]).arg(&icons).status();
+        }
+        let entry = menu_entry();
+        folder(&entry)?;
+        let types: String = TYPES.iter().map(|t| format!("{t};")).collect();
+        std::fs::write(
+            &entry,
+            format!(
+                "[Desktop Entry]\nType=Application\nName=LightPlay\nGenericName=Media Player\nExec=\"{}\" %F\n\
+                 Icon=lightplay\nTerminal=false\nCategories=AudioVideo;Video;Player;\nStartupWMClass=lightplay\nMimeType={types}\n",
+                target.display()
+            ),
+        )?;
+        let _ = Command::new("update-desktop-database").arg(share().join("applications")).status();
+        if Settings::load().card_watch {
+            start_watcher(&target);
+        }
+        Ok(())
+    }
+
+    /// Take LightPlay out of the applications again. Settings are kept.
+    pub fn remove_package() {
+        stop_watcher();
+        for file in [autostart(), menu_entry(), share().join("icons/hicolor/scalable/apps/lightplay.svg"), kept_package()] {
+            let _ = std::fs::remove_file(file);
+        }
+        let _ = Command::new("update-desktop-database").arg(share().join("applications")).status();
+    }
+
     /// Make login start-up and the running watcher match the setting.
     pub fn apply_watcher(on: bool) {
         stop_watcher();
@@ -155,7 +226,17 @@ mod linux {
             let _ = std::fs::remove_file(file);
             return;
         }
-        let Ok(exe) = std::env::current_exe() else { return };
+        // a package should be started from its kept copy, not from wherever it was downloaded to
+        let kept = kept_package();
+        if let Some(exe) = if platform::package().is_some() && kept.is_file() { Some(kept) } else { platform::app_path() } {
+            start_watcher(&exe);
+        }
+    }
+
+    /// Start it now and at every login.
+    fn start_watcher(exe: &std::path::Path) {
+        stop_watcher();
+        let file = autostart();
         let entry = format!(
             "[Desktop Entry]\nType=Application\nName=LightPlay card watcher\nExec=\"{}\" --watch-cards\nIcon=lightplay\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
             exe.display()

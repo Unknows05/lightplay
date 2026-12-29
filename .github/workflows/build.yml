@@ -33,6 +33,56 @@ jobs:
           ffmpeg -v error -f lavfi -i testsrc2=duration=3:size=320x180:rate=25 -pix_fmt yuv420p clip.mp4
           "$HOME/.local/bin/lightplay" --self-test "$PWD/clip.mp4"
 
+  appimage:
+    # built on an older Ubuntu, so that it also runs on newer ones
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libmpv1 ffmpeg libxkbcommon-x11-0 libfuse2
+      - run: cargo build --release
+      - name: Pack everything into one file
+        run: |
+          curl -sSfL -o linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
+          chmod +x linuxdeploy
+          mkdir -p dist AppDir/usr/share/doc/lightplay
+          cp LICENSE packaging/THIRD-PARTY.md AppDir/usr/share/doc/lightplay/
+          sed 's/^Exec=.*/Exec=lightplay %F/' packaging/lightplay.desktop > lightplay.desktop
+          lib=/usr/lib/x86_64-linux-gnu
+          APPIMAGE_EXTRACT_AND_RUN=1 LDAI_OUTPUT=dist/LightPlay-x86_64.AppImage ./linuxdeploy --appdir AppDir \
+            --executable target/release/lightplay --executable /usr/bin/ffmpeg --executable /usr/bin/ffprobe \
+            --library $lib/libmpv.so.1 --library $lib/libxkbcommon-x11.so.0 \
+            --desktop-file lightplay.desktop --icon-file assets/lightplay-256.png --icon-filename lightplay \
+            --output appimage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: dist/*.AppImage
+
+  appimage-runs:
+    # nothing is installed but what every desktop already has for graphics, sound and fonts
+    needs: appimage
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["ubuntu:22.04", "ubuntu:24.04", "debian:12", "debian:13"]
+    container: ${{ matrix.system }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: appimage
+      - run: |
+          apt-get update
+          apt-get install -y --no-install-recommends libgl1 libegl1 libgbm1 libdrm2 libx11-6 libx11-xcb1 libxcb1 \
+            libfontconfig1 libfreetype6 libharfbuzz0b libfribidi0 libexpat1 libasound2 libgpg-error0
+      - run: |
+          chmod +x LightPlay-x86_64.AppImage
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          ./LightPlay-x86_64.AppImage --version
+          ./LightPlay-x86_64.AppImage --appimage-extract > /dev/null
+          squashfs-root/usr/bin/ffmpeg -v error -f lavfi -i testsrc2=duration=3:size=320x180:rate=25 -pix_fmt yuv420p clip.mp4
+          ./LightPlay-x86_64.AppImage --self-test "$PWD/clip.mp4"
+
   windows:
     runs-on: windows-2022
     steps:
@@ -80,6 +130,7 @@ jobs:
           path: dist/*.exe
 
   macos:
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -115,7 +166,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows, macos]
+    needs: [linux, appimage-runs]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -123,12 +174,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          path: files
-          merge-multiple: true
+          name: appimage
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mapfile -t built < <(find files -name "*.exe" -o -name "*.dmg")
-          gh release create "$GITHUB_REF_NAME" "${built[@]}" --prerelease \
-            --title "LightPlay ${GITHUB_REF_NAME#v} (not yet tried on real computers)" \
-            --notes-file packaging/release-notes.md
+          gh release create "$GITHUB_REF_NAME" LightPlay-x86_64.AppImage --latest \
+            --title "LightPlay ${GITHUB_REF_NAME#v} for Linux" --notes-file packaging/release-notes.md
