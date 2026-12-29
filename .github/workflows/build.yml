@@ -90,6 +90,14 @@ jobs:
           for f in squashfs-root/usr/bin/* squashfs-root/usr/lib/*.so*; do ldd "$f"; done 2>/dev/null | grep 'not found' | sort -u || true
           squashfs-root/usr/bin/ffmpeg -v error -f lavfi -i testsrc2=duration=3:size=320x180:rate=25 -pix_fmt yuv420p clip.mp4
           ./LightPlay-x86_64.AppImage --self-test "$PWD/clip.mp4"
+      - name: Open the window and play the clip
+        run: |
+          apt-get install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libxcursor1 libxi6 libxrandr2 libxkbcommon0
+          export APPIMAGE_EXTRACT_AND_RUN=1 LIGHTPLAY_AO=null
+          # still running after 20 seconds (timeout then ends it) means it did not crash
+          result=0; xvfb-run -a timeout 20 ./LightPlay-x86_64.AppImage "$PWD/clip.mp4" > window.log 2>&1 || result=$?
+          cat window.log
+          [ $result -eq 124 ]
 
   windows:
     runs-on: windows-2022

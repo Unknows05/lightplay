@@ -44,6 +44,8 @@ struct RenderParam {
 struct GlInit {
     get_proc_address: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
     ctx: *mut c_void,
+    /// only read by the previous library version (libmpv.so.1), which crashes without it
+    extra_exts: *const c_char,
 }
 
 #[repr(C)]
@@ -205,6 +207,7 @@ impl Mpv {
             let mut init = GlInit {
                 get_proc_address: proc_trampoline,
                 ctx: &loader as *const ProcLoader as *mut c_void,
+                extra_exts: ptr::null(),
             };
             let mut params = [
                 RenderParam { kind: 1, data: c"opengl".as_ptr() as *mut c_void },

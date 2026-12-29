@@ -241,6 +241,8 @@ impl App {
             ("mute", if settings.mute { "yes" } else { "no" }),
             ("sub-scale", sub_scale.as_str()),
             ("screenshot-dir", settings.screenshot_dir.as_str()),
+            // the same, under the name older versions know
+            ("screenshot-directory", settings.screenshot_dir.as_str()),
             ("screenshot-template", "lightplay-%F-%wH.%wM.%wS-%03n"),
         ];
         if !ao.is_empty() {
