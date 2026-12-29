@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libmpv1 ffmpeg libxkbcommon-x11-0 libfuse2
+      - run: sudo apt-get update && sudo apt-get install -y libmpv1 ffmpeg libxkbcommon-x11-0 libfuse2 patchelf
       - run: cargo build --release
       - name: Pack everything into one file
         run: |
@@ -48,11 +48,15 @@ jobs:
           cp LICENSE packaging/THIRD-PARTY.md AppDir/usr/share/doc/lightplay/
           sed 's/^Exec=.*/Exec=lightplay %F/' packaging/lightplay.desktop > lightplay.desktop
           lib=/usr/lib/x86_64-linux-gnu
-          APPIMAGE_EXTRACT_AND_RUN=1 LDAI_OUTPUT=dist/LightPlay-x86_64.AppImage ./linuxdeploy --appdir AppDir \
+          export APPIMAGE_EXTRACT_AND_RUN=1 LDAI_OUTPUT=dist/LightPlay-x86_64.AppImage
+          ./linuxdeploy --appdir AppDir \
             --executable target/release/lightplay --executable /usr/bin/ffmpeg --executable /usr/bin/ffprobe \
             --library $lib/libmpv.so.1 --library $lib/libxkbcommon-x11.so.0 \
-            --desktop-file lightplay.desktop --icon-file assets/lightplay-256.png --icon-filename lightplay \
-            --output appimage
+            --desktop-file lightplay.desktop --icon-file assets/lightplay-256.png --icon-filename lightplay
+          # the packing tool leaves JACK out, but not every system has it
+          cp -L $lib/libjack.so.0 $lib/libdb-5.3.so AppDir/usr/lib/
+          patchelf --set-rpath '$ORIGIN' AppDir/usr/lib/libjack.so.0
+          ./linuxdeploy --appdir AppDir --output appimage
       - uses: actions/upload-artifact@v4
         with:
           name: appimage
@@ -73,13 +77,16 @@ jobs:
           name: appimage
       - run: |
           apt-get update
+          sound=libasound2; apt-cache show libasound2t64 > /dev/null 2>&1 && sound=libasound2t64
           apt-get install -y --no-install-recommends libgl1 libegl1 libgbm1 libdrm2 libx11-6 libx11-xcb1 libxcb1 \
-            libfontconfig1 libfreetype6 libharfbuzz0b libfribidi0 libexpat1 libasound2 libgpg-error0
+            libfontconfig1 libfreetype6 libharfbuzz0b libfribidi0 libexpat1 $sound libgpg-error0
       - run: |
           chmod +x LightPlay-x86_64.AppImage
           export APPIMAGE_EXTRACT_AND_RUN=1
           ./LightPlay-x86_64.AppImage --version
           ./LightPlay-x86_64.AppImage --appimage-extract > /dev/null
+          echo "libraries not found, if any:"
+          for f in squashfs-root/usr/bin/* squashfs-root/usr/lib/*.so*; do ldd "$f"; done 2>/dev/null | grep 'not found' | sort -u || true
           squashfs-root/usr/bin/ffmpeg -v error -f lavfi -i testsrc2=duration=3:size=320x180:rate=25 -pix_fmt yuv420p clip.mp4
           ./LightPlay-x86_64.AppImage --self-test "$PWD/clip.mp4"
 
