@@ -5,6 +5,7 @@ use crate::awake::Awake;
 use crate::card::Card;
 use crate::clipinfo::{self, Info, THUMB};
 use crate::import::{self, clean, folder_name, size, Item, Job, Memory, Progress, Report};
+use crate::panel;
 use crate::theme::{self, Palette};
 use crate::widgets::{self, Icon};
 use eframe::egui::{self, vec2, Align2, Color32, Rect, Sense, Stroke, Ui};
@@ -16,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 enum News {
     Files(Vec<Item>, Vec<String>),
-    Info(usize, Info, bool),
+    Info(usize, Info, bool, Option<String>),
     Thumb(usize, Vec<u8>),
 }
 
@@ -24,6 +25,8 @@ struct Clip {
     item: usize,
     info: Option<Info>,
     before: bool,
+    /// kept so copying does not have to read the card again on the window's thread
+    print: Option<String>,
     thumb: Option<egui::TextureHandle>,
     selected: bool,
 }
@@ -34,6 +37,8 @@ struct Form {
     project: String,
     camera: String,
     again: bool,
+    /// copy photos and other files too
+    all: bool,
     problem: Option<String>,
 }
 
@@ -43,6 +48,7 @@ struct Copying {
     total_bytes: u64,
     total_files: usize,
     folders: Vec<PathBuf>,
+    left: (usize, usize),
     _awake: Awake,
 }
 
@@ -56,9 +62,16 @@ pub struct Footage {
     destination: Option<Receiver<Option<PathBuf>>>,
     form: Option<Form>,
     copying: Option<Copying>,
-    result: Option<(Report, Vec<PathBuf>)>,
+    /// report, folders, and (photos, other files) left on the card
+    result: Option<(Report, Vec<PathBuf>, (usize, usize))>,
     /// the card was pulled out: close as soon as nothing is showing
     pub gone: bool,
+}
+
+/// Sony cameras keep a small picture of each clip, far quicker to read than the clip.
+fn preview_of(clip: &std::path::Path) -> Option<PathBuf> {
+    let name = format!("{}T01.JPG", clip.file_stem()?.to_string_lossy());
+    Some(clip.parent()?.parent()?.join("THMBNL").join(name)).filter(|p| p.is_file())
 }
 
 /// List the card, then read every clip on two quiet background threads.
@@ -71,24 +84,35 @@ fn load(card: PathBuf, ctx: egui::Context) -> Receiver<News> {
             return;
         }
         ctx.request_repaint();
-        let queue = Arc::new(Mutex::new((0..items.len()).filter(|&i| items[i].video).collect::<Vec<_>>().into_iter()));
+        let videos: Vec<usize> = (0..items.len()).filter(|&i| items[i].video).collect();
+        // two rounds: the dates first, so copying can start, then the pictures
+        let queue = Arc::new(Mutex::new(videos.clone().into_iter()));
+        let pictures = Arc::new(Mutex::new(videos.into_iter()));
         for _ in 0..2 {
-            let (items, queue, send, ctx) = (items.clone(), queue.clone(), send.clone(), ctx.clone());
+            let (items, queue, pictures, send, ctx) = (items.clone(), queue.clone(), pictures.clone(), send.clone(), ctx.clone());
             std::thread::spawn(move || {
                 let memory = Memory::load(Memory::default_file());
                 loop {
                     let Some(n) = queue.lock().unwrap().next() else { break };
                     let sidecar = items.iter().find(|i| i.owner == Some(n) && i.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")));
                     let info = clipinfo::read(&items[n], sidecar.map(|i| i.path.as_path()));
-                    let before = import::fingerprint(&items[n]).is_ok_and(|p| memory.has(&p));
+                    let print = import::fingerprint(&items[n]).ok();
+                    let before = print.as_deref().is_some_and(|p| memory.has(p));
                     // the page was closed: stop reading the card
-                    if send.send(News::Info(n, info, before)).is_err() {
-                        break;
-                    }
-                    if let Some(pixels) = clipinfo::thumbnail(&items[n].path) {
-                        let _ = send.send(News::Thumb(n, pixels));
+                    if send.send(News::Info(n, info, before, print)).is_err() {
+                        return;
                     }
                     ctx.request_repaint();
+                }
+                loop {
+                    let Some(n) = pictures.lock().unwrap().next() else { break };
+                    let path = preview_of(&items[n].path).unwrap_or_else(|| items[n].path.clone());
+                    if let Some(pixels) = clipinfo::thumbnail(&path) {
+                        if send.send(News::Thumb(n, pixels)).is_err() {
+                            return;
+                        }
+                        ctx.request_repaint();
+                    }
                 }
             });
         }
@@ -155,16 +179,17 @@ impl Footage {
                 News::Files(items, problems) => {
                     self.clips = (0..items.len())
                         .filter(|&i| items[i].video)
-                        .map(|item| Clip { item, info: None, before: false, thumb: None, selected: false })
+                        .map(|item| Clip { item, info: None, before: false, print: None, thumb: None, selected: false })
                         .collect();
                     self.items = Arc::new(items);
                     self.problems = problems;
                     self.scanned = true;
                 }
-                News::Info(n, info, before) => {
+                News::Info(n, info, before, print) => {
                     if let Some(c) = self.clips.iter_mut().find(|c| c.item == n) {
                         c.info = Some(info);
                         c.before = before;
+                        c.print = print;
                     }
                 }
                 News::Thumb(n, pixels) => {
@@ -200,14 +225,26 @@ impl Footage {
             .map_or_else(|| clipinfo::local(self.items[n].mtime).0, |i| i.date.clone())
     }
 
+    fn dates(&self, all: bool) -> BTreeMap<String, String> {
+        (0..self.items.len()).filter(|&n| import::wanted(&self.items[n], all)).map(|n| (self.day(n), self.day(n))).collect()
+    }
+
+    /// (photos, other files) that will stay on the card.
+    fn left_behind(&self, all: bool) -> (usize, usize) {
+        let left = self.items.iter().filter(|i| !import::wanted(i, all));
+        let photos = left.clone().filter(|i| import::is_photo(i)).count();
+        (photos, left.count() - photos)
+    }
+
     fn new_form(&self, last_camera: &str) -> Form {
-        let dates = (0..self.items.len()).map(|n| (self.day(n), self.day(n))).collect();
+        let dates = self.dates(false);
         let found = self.clips.iter().filter_map(|c| c.info.as_ref()).map(|i| i.camera.clone()).find(|c| !c.is_empty());
         Form {
             dates,
             project: String::new(),
             camera: found.unwrap_or_else(|| last_camera.to_string()),
             again: false,
+            all: false,
             problem: None,
         }
     }
@@ -216,6 +253,7 @@ impl Footage {
         let sorted = self.clips.iter().any(|c| c.selected);
         let mut folders = Vec::new();
         let jobs = (0..self.items.len())
+            .filter(|&n| import::wanted(&self.items[n], form.all))
             .map(|n| {
                 let item = self.items[n].clone();
                 let day = self.day(n);
@@ -240,6 +278,7 @@ impl Footage {
         let Some(form) = &self.form else { return };
         let (jobs, folders) = self.jobs(form, &destination);
         let again = form.again;
+        let left = self.left_behind(form.all);
         let total: u64 = jobs.iter().map(|j| j.item.size).sum();
         let biggest = jobs.iter().map(|j| j.item.size).max().unwrap_or(0);
         let Some(lock) = import::lock(&Memory::default_file().with_extension("lock")) else {
@@ -252,7 +291,10 @@ impl Footage {
         let mut memory = Memory::load(Memory::default_file());
         let needed: u64 = jobs
             .iter()
-            .filter(|j| again || !import::fingerprint(&j.item).is_ok_and(|p| memory.has(&p)))
+            .filter(|j| {
+                let print = self.clips.iter().find(|c| self.items[c.item].path == j.item.path).and_then(|c| c.print.as_deref());
+                again || !print.is_some_and(|p| memory.has(p))
+            })
             .map(|j| j.item.size)
             .sum();
         let problem = import::refuse(&self.card.root, &destination, biggest, needed);
@@ -266,14 +308,15 @@ impl Footage {
         let (send, done) = channel();
         let (card, shared, ctx2) = (self.card.root.clone(), progress.clone(), ctx.clone());
         let total_files = jobs.len();
+        let listed = self.items.clone();
         std::thread::spawn(move || {
             let _lock = lock;
-            let _ = send.send(import::run(&card, &jobs, &mut memory, again, &shared));
+            let _ = send.send(import::run(&card, &listed, &jobs, &mut memory, again, &shared));
             ctx2.request_repaint();
         });
         let mut awake = Awake::for_copying();
         awake.set(true);
-        self.copying = Some(Copying { progress, done, total_bytes: total, total_files, folders, _awake: awake });
+        self.copying = Some(Copying { progress, done, total_bytes: total, total_files, folders, left, _awake: awake });
         self.form = None;
     }
 }
@@ -338,25 +381,22 @@ fn primary(ui: &mut Ui, pal: Palette, text: &str, enabled: bool) -> bool {
     ui.add_enabled_ui(enabled, |ui| widgets::primary(ui, pal, text).clicked()).inner
 }
 
-fn grid(ui: &mut Ui, pal: Palette, f: &mut Footage, act: &mut Option<Act>) {
-    let videos = f.clips.len();
-    let others = f.items.len() - videos;
-    let bytes: u64 = f.items.iter().map(|i| i.size).sum();
+fn grid(ui: &mut Ui, pal: Palette, f: &mut Footage, found: Option<&import::Summary>, act: &mut Option<Act>) {
     let chosen = f.clips.iter().filter(|c| c.selected).count();
-    ui.horizontal(|ui| {
-        if ui.button("Close").clicked() {
-            *act = Some(Act::Close);
-        }
-        ui.label(egui::RichText::new(&f.card.name).size(18.0).strong());
-    });
+    if panel::card(ui, pal, &f.card.name, found, Some("Close")) {
+        *act = Some(Act::Close);
+    }
     if !f.scanned {
         ui.label("Reading the card...");
         return;
     }
-    ui.label(egui::RichText::new(format!("{videos} videos and {others} other files, {}", size(bytes))).color(pal.soft));
+    let (photos, _) = f.left_behind(false);
+    if photos > 0 {
+        ui.label(egui::RichText::new(format!("Videos only: {photos} photos stay on the card.")).color(pal.soft));
+    }
     ui.horizontal_wrapped(|ui| {
-        let ready = !f.reading() && !f.items.is_empty();
-        if primary(ui, pal, "Copy everything...", ready) {
+        let ready = !f.reading() && !f.clips.is_empty();
+        if primary(ui, pal, "Copy videos...", ready) {
             *act = Some(Act::OpenForm);
         }
         if ui.button("Select all").clicked() {
@@ -370,7 +410,7 @@ fn grid(ui: &mut Ui, pal: Palette, f: &mut Footage, act: &mut Option<Act>) {
         } else if chosen == 0 {
             "Tick clips to keep them in a \"Selected\" folder".to_string()
         } else {
-            format!("{chosen} selected. The rest are copied too.")
+            format!("{chosen} selected. The other videos are copied too.")
         };
         ui.label(egui::RichText::new(note).color(pal.soft));
     });
@@ -398,8 +438,11 @@ fn grid(ui: &mut Ui, pal: Palette, f: &mut Footage, act: &mut Option<Act>) {
 const FIELD: egui::Vec2 = vec2(10.0, 6.0);
 
 fn form_window(ctx: &egui::Context, f: &mut Footage, destination: &str, act: &mut Option<Act>, pal: Palette) {
-    let bytes: u64 = f.items.iter().map(|i| i.size).sum();
-    let count = f.items.len();
+    let Some(all) = f.form.as_ref().map(|form| form.all) else { return };
+    let taken = f.items.iter().filter(|i| import::wanted(i, all));
+    let (count, bytes) = (taken.clone().count(), taken.map(|i| i.size).sum::<u64>());
+    let (left_photos, _) = f.left_behind(false);
+    let mut toggled = false;
     let Some(form) = &mut f.form else { return };
     let mut open = true;
     egui::Window::new("New footage folder")
@@ -446,6 +489,9 @@ fn form_window(ctx: &egui::Context, f: &mut Footage, destination: &str, act: &mu
                     ui.label(egui::RichText::new(format!("Folder:  {}", folder_name(date, &form.project, &form.camera))).strong());
                 }
                 widgets::switch(ui, pal, &mut form.again, "Also copy clips I copied before");
+                if left_photos > 0 {
+                    toggled = widgets::switch(ui, pal, &mut form.all, "Also copy photos and other files").changed();
+                }
                 let free = import::free_space(std::path::Path::new(destination));
                 let free = free.filter(|_| !destination.is_empty()).map_or(String::new(), |b| format!(", {} free", size(b)));
                 ui.label(egui::RichText::new(format!("{count} files, {}{free}", size(bytes))).color(pal.soft));
@@ -458,6 +504,19 @@ fn form_window(ctx: &egui::Context, f: &mut Footage, destination: &str, act: &mu
                 }
             });
         });
+    if toggled {
+        let all = f.form.as_ref().is_some_and(|form| form.all);
+        let mut dates = f.dates(all);
+        if let Some(form) = &mut f.form {
+            // keep what was typed
+            for (found, wanted) in &mut dates {
+                if let Some(typed) = form.dates.get(found) {
+                    wanted.clone_from(typed);
+                }
+            }
+            form.dates = dates;
+        }
+    }
     if !open {
         f.form = None;
     }
@@ -483,11 +542,11 @@ fn copy_window(ctx: &egui::Context, f: &mut Footage, pal: Palette) {
                 if report.failed.is_empty() && !report.stopped {
                     f.clips.iter_mut().for_each(|c| c.before = true);
                 }
-                f.result = Some((report, c.folders.clone()));
+                f.result = Some((report, c.folders.clone(), c.left));
                 f.copying = None;
             }
             Err(TryRecvError::Disconnected) => {
-                f.result = Some((Report { failed: vec!["Copying stopped unexpectedly".into()], ..Report::default() }, Vec::new()));
+                f.result = Some((Report { failed: vec!["Copying stopped unexpectedly".into()], ..Report::default() }, Vec::new(), (0, 0)));
                 f.copying = None;
             }
             Err(TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(200)),
@@ -510,7 +569,7 @@ fn copy_window(ctx: &egui::Context, f: &mut Footage, pal: Palette) {
         });
     }
     let mut close = false;
-    if let Some((report, folders)) = &f.result {
+    if let Some((report, folders, left)) = &f.result {
         window(if report.all_safe() { "Copied and checked" } else { "Not finished" }).show(ctx, |ui| {
             ui.set_width(420.0);
             let good = report.copied + report.already;
@@ -519,8 +578,21 @@ fn copy_window(ctx: &egui::Context, f: &mut Footage, pal: Palette) {
                 ui.label(format!("{} of them were copied before and are still there", report.already));
             }
             if report.all_safe() && f.problems.is_empty() {
-                ui.label(egui::RichText::new("Every file on the card has a checked copy.").strong());
-                ui.label("Keep the card until you have a second copy of important work.");
+                if *left == (0, 0) {
+                    ui.label(egui::RichText::new("Every file on the card has a checked copy.").strong());
+                    ui.label("Keep the card until you have a second copy of important work.");
+                } else {
+                    ui.label(egui::RichText::new("Every video has a checked copy.").strong());
+                    let mut what = Vec::new();
+                    if left.0 > 0 {
+                        what.push(format!("{} photos", left.0));
+                    }
+                    if left.1 > 0 {
+                        what.push(format!("{} other files", left.1));
+                    }
+                    let text = format!("Not copied: {}. Do not format the card until you have them.", what.join(" and "));
+                    ui.colored_label(theme::RED, text);
+                }
             } else {
                 ui.colored_label(theme::RED, "Do not format the card yet.");
                 egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
@@ -567,7 +639,8 @@ pub fn show(ui: &mut Ui, app: &mut App, pal: Palette) {
     let rect = ui.available_rect_before_wrap();
     ui.painter().rect_filled(rect, 0.0, pal.panel);
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(14.0)), |ui| {
-        ui.add_enabled_ui(f.form.is_none() && f.copying.is_none() && f.result.is_none(), |ui| grid(ui, pal, &mut f, &mut act));
+        let found = app.card_info.get(&f.card.root);
+        ui.add_enabled_ui(f.form.is_none() && f.copying.is_none() && f.result.is_none(), |ui| grid(ui, pal, &mut f, found, &mut act));
     });
     let folder = app.settings.footage_folder.clone();
     form_window(&ctx, &mut f, &folder, &mut act, pal);

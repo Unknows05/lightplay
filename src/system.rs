@@ -70,6 +70,12 @@ mod linux {
         config().join("autostart/lightplay-cards.desktop")
     }
 
+    fn space(card: &Card) -> String {
+        let total = platform::total_space(&card.root).unwrap_or(0);
+        let free = platform::free_space(&card.root).unwrap_or(0);
+        format!("{} free of {}", crate::import::size(free), crate::import::size(total))
+    }
+
     struct Tray {
         card: Card,
     }
@@ -101,6 +107,7 @@ mod linux {
             use ksni::menu::StandardItem;
             vec![
                 StandardItem { label: format!("Card found: {}", self.card.name), enabled: false, ..Default::default() }.into(),
+                StandardItem { label: space(&self.card), enabled: false, ..Default::default() }.into(),
                 StandardItem { label: "Show footage".into(), activate: Box::new(|t: &mut Self| t.show()), ..Default::default() }.into(),
             ]
         }

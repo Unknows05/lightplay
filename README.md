@@ -14,10 +14,10 @@
 
 ![Clips on a camera card](docs/screenshots/card-footage.png)
 
-Plug in your card, look through the clips, and press **Copy everything**. LightPlay
-puts them in a folder named `date - project - camera`, then reads every copy back
-and compares it with the card before it says "done". It never deletes, renames or
-changes anything on your card.
+Plug in your card and LightPlay shows how full it is. Look through the clips and press
+**Copy videos**. It puts them in a folder named `date - project - camera`, then reads
+every copy back and compares it with the card before it says "done". It never deletes,
+renames or changes anything on your card. Photos stay on the card unless you switch them on.
 
 ## What you get
 - Plays almost any video or music file, with subtitles and several sound tracks

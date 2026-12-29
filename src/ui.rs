@@ -873,7 +873,7 @@ fn card_pill(ctx: &egui::Context, app: &mut App, pal: Palette, top: f32) {
         "Back to video".to_string()
     } else if app.footage.is_some() && app.footage_hidden {
         "Back to footage".to_string()
-    } else if let (None, Some(card)) = (&app.footage, app.cards.first()) {
+    } else if let (None, false, Some(card)) = (&app.footage, app.on_home(), app.cards.first()) {
         format!("Card found: {}  ·  Show footage", card.name)
     } else {
         return;

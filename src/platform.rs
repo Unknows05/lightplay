@@ -149,6 +149,28 @@ pub fn drive_of(_path: &Path) -> Option<u64> {
     }
 }
 
+/// How big the drive holding this folder is.
+pub fn total_space(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
+        // SAFETY: statvfs only writes into the zeroed struct we pass
+        let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+        #[allow(clippy::unnecessary_cast)] // the field types differ between systems
+        (unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0).then(|| s.f_blocks as u64 * s.f_frsize as u64)
+    }
+    #[cfg(windows)]
+    {
+        let mut total = 0u64;
+        let name = wide(path);
+        // SAFETY: the name is zero terminated and `total` outlives the call
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(name.as_ptr(), std::ptr::null_mut(), &mut total, std::ptr::null_mut())
+        };
+        (ok != 0).then_some(total)
+    }
+}
+
 pub fn free_space(path: &Path) -> Option<u64> {
     #[cfg(unix)]
     {

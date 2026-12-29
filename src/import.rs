@@ -105,6 +105,10 @@ pub fn fingerprint(item: &Item) -> io::Result<String> {
     const PIECE: u64 = 64 * 1024;
     let mut file = open_source(&item.path)?;
     let mut hash = blake3::Hasher::new();
+    // the name too: two small files can be identical and still both need a copy
+    if let Some(name) = item.path.file_name() {
+        hash.update(name.as_encoded_bytes());
+    }
     hash.update(&item.size.to_le_bytes());
     hash.update(&item.mtime.to_le_bytes());
     let mut buffer = vec![0; PIECE as usize];
@@ -277,19 +281,19 @@ pub fn lock(file: &Path) -> Option<File> {
 }
 
 /// Is the card still exactly what was listed: the same files, sizes and times?
-fn unchanged(card: &Path, jobs: &[Job]) -> bool {
+fn unchanged(card: &Path, listed: &[Item]) -> bool {
     let (now, _) = scan(card);
-    let mut listed: Vec<_> = jobs.iter().map(|j| (&j.item.rel, j.item.size, j.item.mtime)).collect();
+    let mut listed: Vec<_> = listed.iter().map(|i| (&i.rel, i.size, i.mtime)).collect();
     listed.sort();
     now.iter().map(|i| (&i.rel, i.size, i.mtime)).eq(listed)
 }
 
 const CHANGED: &str = "The card changed since it was listed. Close this page and open it again.";
 
-/// Copy every job. `again` also copies clips that were copied before.
-pub fn run(card: &Path, jobs: &[Job], memory: &mut Memory, again: bool, progress: &Progress) -> Report {
+/// Copy every job. `listed` is everything seen on the card. `again` also copies clips that were copied before.
+pub fn run(card: &Path, listed: &[Item], jobs: &[Job], memory: &mut Memory, again: bool, progress: &Progress) -> Report {
     let mut report = Report { total: jobs.len(), ..Report::default() };
-    if !unchanged(card, jobs) {
+    if !unchanged(card, listed) {
         report.failed.push(CHANGED.into());
         return report;
     }
@@ -340,7 +344,7 @@ pub fn run(card: &Path, jobs: &[Job], memory: &mut Memory, again: bool, progress
         }
         progress.done_files.fetch_add(1, Ordering::Relaxed);
     }
-    if !report.stopped && !unchanged(card, jobs) {
+    if !report.stopped && !unchanged(card, listed) {
         report.failed.push(CHANGED.into());
     }
     report
@@ -368,12 +372,80 @@ pub fn refuse(card: &Path, destination: &Path, biggest: u64, total: u64) -> Opti
     }
 }
 
+/// Decimal units, as printed on cards and shown by the file manager.
 pub fn size(bytes: u64) -> String {
     match bytes {
-        b if b >= 1 << 30 => format!("{:.1} GB", b as f64 / (1u64 << 30) as f64),
-        b if b >= 1 << 20 => format!("{:.0} MB", b as f64 / (1 << 20) as f64),
-        b => format!("{:.0} KB", b as f64 / 1024.0),
+        b if b >= 1_000_000_000 => format!("{:.1} GB", b as f64 / 1e9),
+        b if b >= 1_000_000 => format!("{:.0} MB", b as f64 / 1e6),
+        b => format!("{:.0} KB", b as f64 / 1e3),
     }
+}
+
+/// LightPlay is for video: clips and their small companion files. `all` adds everything else.
+pub fn wanted(item: &Item, all: bool) -> bool {
+    all || item.video || item.owner.is_some()
+}
+
+/// A still picture the camera took (not the little previews it keeps for its own clips).
+pub fn is_photo(item: &Item) -> bool {
+    const PHOTO: &[&str] = &["jpg", "jpeg", "heic", "png", "arw", "cr2", "cr3", "nef", "dng", "raf", "gpr", "orf", "rw2"];
+    !item.video && item.owner.is_none() && !item.rel.starts_with("PRIVATE") && PHOTO.contains(&extension(&item.path).as_str())
+}
+
+/// What the card panel shows.
+#[derive(Clone, Default, Debug)]
+pub struct Summary {
+    pub videos: usize,
+    pub video_bytes: u64,
+    pub photos: usize,
+    pub total: u64,
+    pub free: u64,
+    pub camera: String,
+}
+
+/// "ILCE-6400" is what the file says; "Sony a6400" is what people call it.
+fn friendly(model: &str) -> String {
+    match model.strip_prefix("ILCE-") {
+        Some(n) if n.len() == 4 && n.chars().all(|c| c.is_ascii_digit()) => format!("Sony a{n}"),
+        Some(_) => format!("Sony {model}"),
+        None => model.to_string(),
+    }
+}
+
+/// Count what is on the card. Only the small XML beside a clip is opened.
+pub fn summary(card: &Path) -> Summary {
+    let (items, _) = scan(card);
+    let mut found = Summary::default();
+    // for tests: a pretend card folder would report the whole laptop drive
+    let pretend = std::env::var("LIGHTPLAY_CARD_SIZE").ok().and_then(|t| {
+        let (total, free) = t.split_once(',')?;
+        Some((total.parse().ok()?, free.parse().ok()?))
+    });
+    (found.total, found.free) =
+        pretend.unwrap_or_else(|| (platform::total_space(card).unwrap_or(0), platform::free_space(card).unwrap_or(0)));
+    for item in &items {
+        if item.video {
+            found.videos += 1;
+        }
+        if wanted(item, false) {
+            found.video_bytes += item.size;
+        }
+        if is_photo(item) {
+            found.photos += 1;
+        }
+    }
+    let mut models: Vec<String> = Vec::new();
+    for xml in items.iter().filter(|i| i.owner.is_some() && extension(&i.path) == "xml" && i.size < 100_000).take(20) {
+        let text = std::fs::read_to_string(&xml.path).unwrap_or_default();
+        if let Some(model) = text.split("modelName=\"").nth(1).and_then(|t| t.split('"').next()) {
+            let model = friendly(model);
+            if !models.contains(&model) {
+                models.push(model);
+            }
+        }
+    }
+    found.camera = models.join(", ");
+    found
 }
 
 /// A folder name part without characters drives cannot store.
@@ -406,6 +478,10 @@ mod tests {
         (card, base)
     }
 
+    fn listed(card: &Path) -> Vec<Item> {
+        scan(card).0
+    }
+
     fn snapshot(card: &Path) -> Vec<(PathBuf, blake3::Hash, i64)> {
         let mut all: Vec<_> = scan(card).0.into_iter()
             .map(|i| (i.rel.clone(), blake3::hash(&std::fs::read(&i.path).unwrap()), i.mtime)).collect();
@@ -426,17 +502,17 @@ mod tests {
         assert!(items.iter().any(|i| i.rel.ends_with("C0001M01.XML") && i.owner.is_some()));
         let out = base.join("out");
         let mut memory = Memory::load(base.join("memory.json"));
-        let report = run(&card, &jobs(&card, &out), &mut memory, false, &Progress::default());
+        let report = run(&card, &listed(&card), &jobs(&card, &out), &mut memory, false, &Progress::default());
         assert!(report.all_safe() && report.copied == 5, "{report:?}");
         // two clips share a name: neither overwrites the other
         assert!(out.join("Not selected/C0001.MP4").exists() && out.join("Not selected/C0001 (2).MP4").exists());
         assert_eq!(snapshot(&card), before);
         let mut memory = Memory::load(base.join("memory.json"));
-        let second = run(&card, &jobs(&card, &base.join("other")), &mut memory, false, &Progress::default());
+        let second = run(&card, &listed(&card), &jobs(&card, &base.join("other")), &mut memory, false, &Progress::default());
         assert_eq!((second.already, second.copied, second.all_safe()), (5, 0, true));
         // a copy that was deleted is not remembered as safe
         std::fs::remove_file(out.join("Not selected/C0001.MP4")).unwrap();
-        let third = run(&card, &jobs(&card, &base.join("third")), &mut memory, false, &Progress::default());
+        let third = run(&card, &listed(&card), &jobs(&card, &base.join("third")), &mut memory, false, &Progress::default());
         assert_eq!((third.already, third.copied), (4, 1));
         std::fs::remove_dir_all(base).unwrap();
     }
@@ -462,7 +538,7 @@ mod tests {
         let progress = Progress::default();
         progress.cancel.store(true, Ordering::Relaxed);
         let mut memory = Memory::load(base.join("memory.json"));
-        let report = run(&card, &jobs(&card, &base.join("out")), &mut memory, false, &progress);
+        let report = run(&card, &listed(&card), &jobs(&card, &base.join("out")), &mut memory, false, &progress);
         assert!(report.stopped && !report.all_safe());
         assert!(refuse(&card, &card.join("DCIM"), 0, 0).is_some());
         assert!(refuse(&card, &base.join("missing"), 0, 0).is_some());
@@ -473,13 +549,37 @@ mod tests {
     #[test]
     fn another_card_in_the_same_place_is_not_called_safe() {
         let (card, base) = fake("swap");
-        let listed = jobs(&card, &base.join("out"));
+        let before = listed(&card);
+        let chosen = jobs(&card, &base.join("out"));
         std::fs::write(card.join("DCIM/100/C0009.MP4"), b"a clip that was never listed").unwrap();
         let mut memory = Memory::load(base.join("memory.json"));
-        let report = run(&card, &listed, &mut memory, false, &Progress::default());
+        let report = run(&card, &before, &chosen, &mut memory, false, &Progress::default());
         assert!(!report.all_safe() && report.copied == 0, "{report:?}");
         let first = lock(&base.join("copy.lock"));
         assert!(first.is_some() && lock(&base.join("copy.lock")).is_none(), "only one copy at a time");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn only_video_is_copied_and_the_card_check_still_passes() {
+        let (card, base) = fake("video");
+        std::fs::write(card.join("DCIM/101/DSC1.ARW"), b"a photo").unwrap();
+        let all = listed(&card);
+        let video: Vec<Job> = jobs(&card, &base.join("out")).into_iter().filter(|j| wanted(&j.item, false)).collect();
+        let mut memory = Memory::load(base.join("memory.json"));
+        let report = run(&card, &all, &video, &mut memory, false, &Progress::default());
+        assert!(report.all_safe() && report.copied == 3, "two clips and one XML: {report:?}");
+        assert_eq!(all.iter().filter(|i| is_photo(i)).count(), 2);
+        // identical content under another name is still a different file
+        std::fs::copy(card.join("DCIM/101/C0001.MP4"), card.join("DCIM/101/C0002.MP4")).unwrap();
+        let mut twins = listed(&card).into_iter().filter(|i| i.rel.starts_with("DCIM/101") && i.video);
+        let (mut one, mut two) = (twins.next().unwrap(), twins.next().unwrap());
+        (one.mtime, two.mtime) = (1, 1);
+        assert_ne!(fingerprint(&one).unwrap(), fingerprint(&two).unwrap());
+        std::fs::remove_file(card.join("DCIM/101/C0002.MP4")).unwrap();
+        let found = summary(&card);
+        assert_eq!((found.videos, found.photos), (2, 2));
+        assert!(!base.join("out/Not selected/DSC1.ARW").exists());
         std::fs::remove_dir_all(base).unwrap();
     }
 

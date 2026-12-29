@@ -3,6 +3,7 @@
 use crate::awake::Awake;
 use crate::card::{self, Card};
 use crate::footage::Footage;
+use crate::import::Summary;
 use crate::home::Home;
 use crate::commands::Cmd;
 use crate::more::Menu;
@@ -130,6 +131,14 @@ fn watch_cards(ctx: egui::Context) -> Receiver<Vec<Card>> {
     receive
 }
 
+fn count(root: PathBuf, send: Sender<(PathBuf, Summary)>, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        let found = crate::import::summary(&root);
+        let _ = send.send((root, found));
+        ctx.request_repaint();
+    });
+}
+
 #[derive(Clone)]
 pub struct Track {
     pub id: String,
@@ -172,6 +181,8 @@ pub enum Dialog {
     About,
 }
 
+type Counts = (Sender<(PathBuf, Summary)>, Receiver<(PathBuf, Summary)>);
+
 pub struct App {
     pub mpv: Arc<Mpv>,
     pub video: Video,
@@ -198,6 +209,9 @@ pub struct App {
     pub at_home: bool,
     pub cards: Vec<Card>,
     card_news: Receiver<Vec<Card>>,
+    /// what is on each card, counted in the background
+    pub card_info: std::collections::HashMap<PathBuf, Summary>,
+    counted: Counts,
     /// the click that closed the More menu must not also pause the video
     pub swallow_click: bool,
     pub more_button: egui::Rect,
@@ -286,6 +300,8 @@ impl App {
             at_home: false,
             cards: if show_card { card::cards() } else { Vec::new() },
             card_news: watch_cards(cc.egui_ctx.clone()),
+            card_info: Default::default(),
+            counted: channel(),
             swallow_click: false,
             more_button: egui::Rect::NOTHING,
             recording: None,
@@ -294,6 +310,9 @@ impl App {
             title: String::new(),
             settings,
         };
+        for card in &app.cards {
+            count(card.root.clone(), app.counted.0.clone(), cc.egui_ctx.clone());
+        }
         if show_card {
             app.show_footage(&cc.egui_ctx);
         }
@@ -807,6 +826,9 @@ impl App {
     }
 
     pub fn tick(&mut self, ctx: &egui::Context) {
+        while let Ok((root, found)) = self.counted.1.try_recv() {
+            self.card_info.insert(root, found);
+        }
         while let Ok(cards) = self.card_news.try_recv() {
             if let Some(card) = cards.iter().find(|c| !self.cards.contains(c)) {
                 self.say(format!("Card found: {}", card.name));
@@ -815,6 +837,10 @@ impl App {
                 f.gone |= !cards.contains(&f.card);
             }
             self.cards = cards;
+            self.card_info.retain(|root, _| self.cards.iter().any(|c| &c.root == root));
+            for card in &self.cards {
+                count(card.root.clone(), self.counted.0.clone(), ctx.clone());
+            }
         }
         // a page for a card that was pulled out is closed, once nothing is showing on it
         if let Some(f) = &mut self.footage {

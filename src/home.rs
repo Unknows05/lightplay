@@ -4,6 +4,7 @@ use crate::app::{file_name, has_ext, App, MEDIA_EXT};
 use crate::clipinfo::{self, THUMB};
 use crate::commands::Cmd;
 use crate::import::Item;
+use crate::panel;
 use crate::settings::home;
 use crate::theme::Palette;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, TextureHandle, Ui};
@@ -553,7 +554,22 @@ pub fn show(ui: &mut Ui, app: &mut App, pal: Palette) {
         let rows = tiles.div_ceil(columns).max(1);
         let recent_shown = app.settings.show_recent && !app.settings.recent.is_empty();
         let height = rows as f32 * (H * scale + gap) + if recent_shown { 130.0 } else { 0.0 };
-        ui.add_space(((area.height() - height) / 2.0).max(36.0));
+        let card = app.cards.first().cloned().filter(|_| app.footage.is_none());
+        let height = height + if card.is_some() { 116.0 } else { 0.0 };
+        ui.add_space(((area.height() - height) / 2.0).max(if card.is_some() { 14.0 } else { 36.0 }));
+        if let Some(card) = card {
+            let width = (ui.available_width() - 40.0).min(760.0);
+            let found = app.card_info.get(&card.root);
+            ui.horizontal(|ui| {
+                ui.add_space((ui.available_width() - width) / 2.0);
+                ui.allocate_ui(vec2(width, 96.0), |ui| {
+                    if panel::card(ui, pal, &card.name, found, Some("Show footage")) {
+                        run = Some(Cmd::CardFootage);
+                    }
+                });
+            });
+            ui.add_space(20.0);
+        }
         ui.spacing_mut().item_spacing = vec2(gap, gap);
         for row in 0..rows {
             let in_row = (tiles - row * columns).min(columns);

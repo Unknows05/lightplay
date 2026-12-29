@@ -11,6 +11,7 @@ mod home;
 mod import;
 mod more;
 mod mpv;
+mod panel;
 mod platform;
 mod record;
 mod settings;
