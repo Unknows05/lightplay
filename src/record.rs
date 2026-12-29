@@ -4,9 +4,8 @@
 use crate::settings::home;
 use std::fs::File;
 use std::io::Write;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 const CAMERA: &str = "/dev/video0";
@@ -89,13 +88,7 @@ fn arguments(source: Source, sounds: Sounds, display: &str, preview: Option<u16>
 
 /// Local time as "2026-01-31 14.05.09", for file names.
 fn timestamp() -> String {
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut tm);
-        format!("{:04}-{:02}-{:02} {:02}.{:02}.{:02}",
-            tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
-    }
+    chrono::Local::now().format("%Y-%m-%d %H.%M.%S").to_string()
 }
 
 fn new_file(source: Source) -> std::io::Result<PathBuf> {
@@ -128,6 +121,9 @@ pub struct Recording {
 
 impl Recording {
     pub fn start(source: Source, sounds: Sounds) -> Result<Self, String> {
+        if !crate::platform::LINUX_EXTRAS {
+            return Err("Recording is only available on Linux for now".into());
+        }
         if source == Source::Sound && !sounds.microphone && !sounds.computer {
             return Err("Turn on the microphone or computer sound first".into());
         }
@@ -147,18 +143,23 @@ impl Recording {
         std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
         let log = cache.join("record.log");
         let errors = File::create(&log).map_err(|e| e.to_string())?;
-        let mut command = Command::new("ffmpeg");
+        let mut command = crate::platform::tool("ffmpeg");
         command
             .args(arguments(source, sounds, &display, preview, &file.to_string_lossy()))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(errors);
         // If the player dies, ffmpeg must not keep recording.
-        unsafe {
-            command.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGINT);
-                Ok(())
-            });
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+            // SAFETY: only calls prctl between fork and exec
+            unsafe {
+                command.pre_exec(|| {
+                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGINT);
+                    Ok(())
+                });
+            }
         }
         let child = command.spawn().map_err(|e| format!("Cannot start ffmpeg: {e}"))?;
         Ok(Recording { source, file, preview, child, log, started: Instant::now(), stopping: None })

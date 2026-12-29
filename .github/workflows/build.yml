@@ -1,0 +1,113 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
+      - run: cargo test
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test
+      - run: cargo build --release
+      - name: Gather the program and what it needs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-Checked($url, $file, $sha) {
+            curl.exe -sSfL -o $file $url
+            if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $sha) { throw "$file does not match its checksum" }
+          }
+          Get-Checked "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z" mpv.7z 9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5
+          Get-Checked "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip" ffmpeg.zip b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd
+          7z x mpv.7z -ompv | Out-Null
+          7z x ffmpeg.zip -offmpeg | Out-Null
+          New-Item -ItemType Directory stage | Out-Null
+          Copy-Item target/release/lightplay.exe, mpv/libmpv-2.dll, ffmpeg/*/bin/ffmpeg.exe, ffmpeg/*/bin/ffprobe.exe, LICENSE, packaging/THIRD-PARTY.md stage
+      - name: Build the setup wizard
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress | Out-Null
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$version" "/DStage=$pwd\stage" packaging\windows.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install it and check the installed program
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist/LightPlay-Setup-*.exe
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/DIR=$pwd\installed" -Wait -PassThru
+          if ($p.ExitCode) { throw "setup failed: $($p.ExitCode)" }
+          & installed\ffmpeg.exe -v error -f lavfi -i testsrc2=duration=3:size=320x180:rate=25 -pix_fmt yuv420p clip.mp4
+          $t = Start-Process installed\lightplay.exe -ArgumentList '--self-test', 'clip.mp4' -Wait -PassThru -RedirectStandardError err.txt -RedirectStandardOutput out.txt
+          Get-Content out.txt, err.txt
+          if ($t.ExitCode) { throw "self-test failed: $($t.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.exe
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test
+      - run: brew install mpv ffmpeg dylibbundler
+      - name: Build the app and the .dmg
+        run: packaging/mac.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+      - name: Open the .dmg and check the app inside
+        run: |
+          hdiutil attach -nobrowse -mountpoint /tmp/lp dist/*.dmg
+          app=/tmp/lp/LightPlay.app/Contents/MacOS
+          "$app/ffmpeg" -v error -f lavfi -i testsrc2=duration=3:size=320x180:rate=25 -pix_fmt yuv420p clip.mp4
+          "$app/lightplay" --self-test "$PWD/clip.mp4"
+      - name: Try the window and take a picture of it
+        continue-on-error: true
+        run: |
+          /tmp/lp/LightPlay.app/Contents/MacOS/lightplay > window.log 2>&1 &
+          sleep 15
+          kill -0 $! && echo "the window program is running"
+          screencapture -x screen-${{ matrix.os }}.png
+          kill $! || true
+          cat window.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os }}
+          path: |
+            dist/*.dmg
+            screen-*.png
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mapfile -t built < <(find files -name "*.exe" -o -name "*.dmg")
+          gh release create "$GITHUB_REF_NAME" "${built[@]}" --prerelease \
+            --title "LightPlay ${GITHUB_REF_NAME#v} (not yet tried on real computers)" \
+            --notes-file packaging/release-notes.md

@@ -1,7 +1,17 @@
 //! Minimal binding to libmpv, loaded at run time so no -dev package is needed.
 //! Layouts and numbers come from mpv/client.h, render.h and render_gl.h (0.37).
 
+#[cfg(unix)]
 use libloading::os::unix::{Library, RTLD_GLOBAL, RTLD_NOW};
+#[cfg(windows)]
+use libloading::os::windows::{Library, LOAD_WITH_ALTERED_SEARCH_PATH};
+
+#[cfg(target_os = "linux")]
+const LIBRARY: &str = "libmpv.so.2";
+#[cfg(target_os = "macos")]
+const LIBRARY: &str = "libmpv.2.dylib";
+#[cfg(windows)]
+const LIBRARY: &str = "libmpv-2.dll";
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::PathBuf;
 use std::ptr;
@@ -98,36 +108,52 @@ fn private_dirs() -> Vec<PathBuf> {
         dirs.push(PathBuf::from(d));
     }
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(prefix) = exe.parent().and_then(|bin| bin.parent()) {
-            dirs.push(prefix.join("lib/lightplay"));
+        if let Some(folder) = exe.parent() {
+            if cfg!(windows) {
+                dirs.push(folder.to_path_buf());
+            } else if cfg!(target_os = "macos") {
+                dirs.push(folder.join("../Frameworks"));
+            } else if let Some(prefix) = folder.parent() {
+                dirs.push(prefix.join("lib/lightplay"));
+            }
         }
     }
     dirs
 }
 
 fn open(path: PathBuf) -> Result<Library, libloading::Error> {
-    unsafe { Library::open(Some(path), RTLD_NOW | RTLD_GLOBAL) }
+    // SAFETY: these are libraries shipped with LightPlay or installed on the system
+    #[cfg(unix)]
+    unsafe {
+        Library::open(Some(path), RTLD_NOW | RTLD_GLOBAL)
+    }
+    #[cfg(windows)]
+    unsafe {
+        // a full path also lets the library find its neighbours
+        let flags = if path.is_absolute() { LOAD_WITH_ALTERED_SEARCH_PATH } else { 0 };
+        Library::load_with_flags(path, flags)
+    }
 }
 
 fn load_libs() -> Result<Vec<Library>, String> {
     for dir in private_dirs() {
-        if !dir.join("libmpv.so.2").exists() {
+        if !dir.join(LIBRARY).exists() {
             continue;
         }
         let mut libs = Vec::new();
-        // Dependencies first, so that libmpv finds them already loaded.
-        for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.contains(".so") && !name.starts_with("libmpv") {
-                libs.push(open(entry.path()).map_err(|e| e.to_string())?);
+        // Linux only: our private folder is not searched, so load the dependencies first.
+        if cfg!(target_os = "linux") {
+            for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.contains(".so") && !name.starts_with("libmpv") {
+                    libs.push(open(entry.path()).map_err(|e| e.to_string())?);
+                }
             }
         }
-        libs.push(open(dir.join("libmpv.so.2")).map_err(|e| e.to_string())?);
+        libs.push(open(dir.join(LIBRARY)).map_err(|e| e.to_string())?);
         return Ok(libs);
     }
-    open(PathBuf::from("libmpv.so.2"))
-        .map(|l| vec![l])
-        .map_err(|e| format!("libmpv.so.2 not found: {e}"))
+    open(PathBuf::from(LIBRARY)).map(|l| vec![l]).map_err(|e| format!("{LIBRARY} not found: {e}"))
 }
 
 unsafe extern "C" fn proc_trampoline(ctx: *mut c_void, name: *const c_char) -> *mut c_void {

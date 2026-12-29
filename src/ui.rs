@@ -248,7 +248,9 @@ fn all_menus(ui: &mut Ui, app: &mut App) {
     ui.menu_button("Play", |ui| play_menu(ui, app));
     ui.menu_button("Navigate", |ui| navigate_menu(ui, app));
     ui.menu_button("Favorites", |ui| favorites_menu(ui, app));
-    ui.menu_button("Record", |ui| record_menu(ui, app));
+    if crate::platform::LINUX_EXTRAS {
+        ui.menu_button("Record", |ui| record_menu(ui, app));
+    }
     ui.menu_button("Help", |ui| items(ui, app, &[Cmd::Shortcuts, Cmd::About]));
 }
 
@@ -330,7 +332,7 @@ fn default_player(app: &mut App) {
 
 /// Asked once, on first opening.
 fn ask_default(ctx: &egui::Context, app: &mut App, pal: Palette) {
-    if app.settings.asked_default || app.footage.is_some() {
+    if !crate::platform::LINUX_EXTRAS || app.settings.asked_default || app.footage.is_some() {
         return;
     }
     egui::Window::new("Default video player")
@@ -405,14 +407,16 @@ fn dialogs(ctx: &egui::Context, app: &mut App) {
             }
             Dialog::Options => {
                 ui.set_width(400.0);
-                if widgets::switch(ui, pal, &mut app.settings.card_watch, "Show an icon near the clock when a camera card is plugged in").changed() {
+                if crate::platform::LINUX_EXTRAS
+                    && widgets::switch(ui, pal, &mut app.settings.card_watch, "Show an icon near the clock when a camera card is plugged in").changed()
+                {
                     app.settings.save();
                     crate::system::apply_watcher(app.settings.card_watch);
                 }
                 if widgets::switch(ui, pal, &mut app.settings.show_recent, "Show recently played on Home").changed() {
                     app.settings.save();
                 }
-                if ui.button("Make LightPlay the default video player").clicked() {
+                if crate::platform::LINUX_EXTRAS && ui.button("Make LightPlay the default video player").clicked() {
                     default_player(app);
                 }
                 ui.separator();
@@ -516,6 +520,7 @@ fn dropped_files(ctx: &egui::Context, app: &mut App) {
 }
 
 const TITLE: f32 = 46.0;
+const MAC: bool = cfg!(target_os = "macos");
 
 /// Our own title bar: drag to move, double-click to maximise.
 fn title_bar(ui: &mut Ui, app: &mut App, pal: Palette) {
@@ -528,7 +533,8 @@ fn title_bar(ui: &mut Ui, app: &mut App, pal: Palette) {
     } else if drag.drag_started_by(egui::PointerButton::Primary) {
         ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
     }
-    widgets::logo(ui.painter(), Rect::from_center_size(pos2(rect.left() + 25.0, rect.center().y), vec2(22.0, 22.0)));
+    let inset = if MAC { 72.0 } else { 0.0 };
+    widgets::logo(ui.painter(), Rect::from_center_size(pos2(rect.left() + inset + 25.0, rect.center().y), vec2(22.0, 22.0)));
     // Mac-style dots. Their signs appear while the pointer is over any of them.
     let dot = |i: usize| pos2(rect.right() - 20.0 - 22.0 * i as f32, rect.center().y);
     let over = ui.input(|i| i.pointer.hover_pos())
@@ -540,6 +546,7 @@ fn title_bar(ui: &mut Ui, app: &mut App, pal: Palette) {
     ]
     .into_iter()
     .enumerate()
+    .filter(|_| !MAC)
     {
         let area = Rect::from_center_size(dot(i), vec2(22.0, 30.0));
         let response = ui.interact(area, egui::Id::new(("title-button", i)), Sense::click()).on_hover_text(tip);
@@ -558,7 +565,8 @@ fn title_bar(ui: &mut Ui, app: &mut App, pal: Palette) {
         }
     }
     // Light or dark sits apart from the three window dots.
-    let area = Rect::from_center_size(pos2(dot(2).x - 34.0, rect.center().y), vec2(34.0, 34.0));
+    let theme_at = if MAC { rect.right() - 24.0 } else { dot(2).x - 34.0 };
+    let area = Rect::from_center_size(pos2(theme_at, rect.center().y), vec2(34.0, 34.0));
     let response = ui.interact(area, egui::Id::new("theme-button"), Sense::click()).on_hover_text("Light or dark");
     if response.hovered() {
         ui.painter().circle_filled(area.center(), 16.0, pal.hover);
@@ -570,7 +578,7 @@ fn title_bar(ui: &mut Ui, app: &mut App, pal: Palette) {
     }
     let right = area.left();
     let watching = !app.on_home() && app.footage.as_ref().is_none_or(|_| app.footage_hidden);
-    let mut left = rect.left() + 46.0;
+    let mut left = rect.left() + inset + 46.0;
     if watching {
         let area = Rect::from_min_size(pos2(left, rect.center().y - 15.0), vec2(72.0, 30.0));
         let response = ui.interact(area, egui::Id::new("home-button"), Sense::click()).on_hover_text("Back to Home");
@@ -598,12 +606,13 @@ const NAV_IN_TITLE: f32 = 880.0;
 /// Home, Card footage, Record, Playlist and Settings, in one rounded bar.
 fn nav_bar(ui: &mut Ui, app: &mut App, pal: Palette, centre: egui::Pos2) {
     let items = [("Home", 72.0), ("Card footage", 118.0), ("Record", 84.0), ("Playlist", 86.0), ("Settings", 90.0)];
-    let width: f32 = items.iter().map(|i| i.1).sum::<f32>() + 12.0;
+    let shown = |i: usize| i != 2 || crate::platform::LINUX_EXTRAS;
+    let width: f32 = items.iter().enumerate().filter(|(i, _)| shown(*i)).map(|(_, item)| item.1).sum::<f32>() + 12.0;
     let bar = Rect::from_center_size(centre, vec2(width, 38.0));
     ui.painter().rect(bar, 19.0, pal.panel, Stroke::new(1.0, pal.line), egui::StrokeKind::Inside);
     let on_footage = app.footage.is_some() && !app.footage_hidden;
     let mut x = bar.left() + 6.0;
-    for (i, (label, w)) in items.into_iter().enumerate() {
+    for (i, (label, w)) in items.into_iter().enumerate().filter(|(i, _)| shown(*i)) {
         let area = Rect::from_min_size(pos2(x, bar.top() + 4.0), vec2(w, 30.0));
         x += w;
         let response = ui.interact(area, egui::Id::new(("nav", i)), Sense::click());
@@ -977,7 +986,7 @@ impl eframe::App for App {
             }
         }
         dialogs(ctx, self);
-        if !self.fullscreen {
+        if !self.fullscreen && !MAC {
             resize_edges(ctx);
         }
         if idle {

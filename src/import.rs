@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::time::UNIX_EPOCH;
+use crate::platform::{self, open_source};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -27,6 +27,11 @@ pub struct Item {
 
 fn is_junk(name: &str) -> bool {
     name.starts_with("._") || name.starts_with(".Trash") || JUNK.iter().any(|j| name.eq_ignore_ascii_case(j))
+}
+
+/// Last change, in seconds since 1970.
+fn changed(m: &std::fs::Metadata) -> i64 {
+    m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
 }
 
 fn extension(path: &Path) -> String {
@@ -59,7 +64,7 @@ pub fn scan(root: &Path) -> (Vec<Item>, Vec<String>) {
                 Ok(m) if m.is_file() => items.push(Item {
                     rel: path.strip_prefix(root).unwrap_or(&path).to_path_buf(),
                     size: m.len(),
-                    mtime: m.mtime(),
+                    mtime: changed(&m),
                     video: VIDEO.contains(&extension(&path).as_str()) && m.len() > 0,
                     owner: None,
                     path,
@@ -93,11 +98,6 @@ fn link_companions(items: &mut [Item]) {
         let trimmed = name.strip_suffix("M01").unwrap_or(&name).to_string();
         item.owner = videos.get(&(dir.clone(), name)).or_else(|| videos.get(&(dir, trimmed))).copied();
     }
-}
-
-/// Open for reading without even touching the card's "last read" time.
-fn open_source(path: &Path) -> io::Result<File> {
-    OpenOptions::new().read(true).custom_flags(libc::O_NOATIME).open(path).or_else(|_| File::open(path))
 }
 
 /// Recognises a clip on any card: its size, its time and pieces of its content.
@@ -143,22 +143,19 @@ impl Memory {
     }
 
     pub fn default_file() -> PathBuf {
-        let base = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| crate::settings::home().join(".local/share"));
-        base.join("lightplay/copied.json")
+        platform::data_dir().join("lightplay/copied.json")
     }
 
     /// Only true while the checked copy is still there, unchanged.
     pub fn has(&self, fingerprint: &str) -> bool {
         self.kept.get(fingerprint).is_some_and(|k| {
-            std::fs::metadata(&k.copy).is_ok_and(|m| m.len() == k.size && m.mtime() == k.changed)
+            std::fs::metadata(&k.copy).is_ok_and(|m| m.len() == k.size && changed(&m) == k.changed)
         })
     }
 
     fn remember(&mut self, fingerprint: String, copy: &Path) -> io::Result<()> {
         let m = std::fs::metadata(copy)?;
-        self.kept.insert(fingerprint, Kept { copy: copy.to_path_buf(), size: m.len(), changed: m.mtime() });
+        self.kept.insert(fingerprint, Kept { copy: copy.to_path_buf(), size: m.len(), changed: changed(&m) });
         if let Some(dir) = self.file.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -209,16 +206,18 @@ fn free_name(path: PathBuf) -> PathBuf {
 
 /// Read the whole file from the disk itself, not from the copy still held in memory.
 fn hash_from_disk(path: &Path, cancel: &AtomicBool) -> io::Result<blake3::Hash> {
-    let mut file = File::open(path)?;
-    // SAFETY: a plain advisory call on a file descriptor we own
-    unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    const CHUNK: usize = 4 << 20;
+    let mut file = platform::open_from_disk(path)?;
     let mut hash = blake3::Hasher::new();
-    let mut buffer = vec![0; 4 << 20];
+    // some ways of reading past the memory need the buffer to start on a 4096 boundary
+    let mut space = vec![0; CHUNK + 4096];
+    let start = space.as_ptr().align_offset(4096);
+    let buffer = &mut space[start..start + CHUNK];
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        match file.read(&mut buffer)? {
+        match file.read(buffer)? {
             0 => return Ok(hash.finalize()),
             n => hash.update(&buffer[..n]),
         };
@@ -231,6 +230,7 @@ pub fn copy_checked(source: &Path, target: &Path, progress: &Progress, tamper: &
     let result = (|| {
         let mut from = open_source(source)?;
         let mut to = File::create(&part)?;
+        platform::keep_out_of_memory(&to)?;
         let mut hash = blake3::Hasher::new();
         let mut buffer = vec![0; 4 << 20];
         loop {
@@ -272,8 +272,8 @@ pub fn copy_checked(source: &Path, target: &Path, progress: &Progress, tamper: &
 pub fn lock(file: &Path) -> Option<File> {
     std::fs::create_dir_all(file.parent()?).ok()?;
     let held = OpenOptions::new().write(true).create(true).truncate(false).open(file).ok()?;
-    // SAFETY: flock on a descriptor we own
-    (unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(held)
+    held.try_lock().ok()?;
+    Some(held)
 }
 
 /// Is the card still exactly what was listed: the same files, sizes and times?
@@ -346,30 +346,21 @@ pub fn run(card: &Path, jobs: &[Job], memory: &mut Memory, again: bool, progress
     report
 }
 
-pub fn free_space(path: &Path) -> Option<u64> {
-    let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).ok()?;
-    // SAFETY: statvfs only writes into the zeroed struct we pass
-    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-    (unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0).then(|| s.f_bavail * s.f_frsize)
-}
+pub use crate::platform::free_space;
 
 /// Why this folder cannot take the copies, if it cannot.
 pub fn refuse(card: &Path, destination: &Path, biggest: u64, total: u64) -> Option<String> {
     if !destination.is_dir() {
         return Some("That folder is not there. Is the drive plugged in?".into());
     }
-    let device = |p: &Path| std::fs::metadata(p).map(|m| m.dev()).ok();
+    let device = platform::drive_of;
     let own_drive = card.parent().and_then(device) != device(card);
     let inside = destination.canonicalize().ok().zip(card.canonicalize().ok()).is_some_and(|(d, c)| d.starts_with(c));
     if inside || (own_drive && device(destination) == device(card)) {
         return Some("Choose a folder that is not on the card".into());
     }
-    if let Ok(c) = std::ffi::CString::new(destination.as_os_str().as_encoded_bytes()) {
-        // SAFETY: statfs only writes into the zeroed struct we pass
-        let mut s: libc::statfs = unsafe { std::mem::zeroed() };
-        if unsafe { libc::statfs(c.as_ptr(), &mut s) } == 0 && s.f_type == libc::MSDOS_SUPER_MAGIC && biggest >= u32::MAX as u64 {
-            return Some("That drive is FAT32 and cannot hold files over 4 GB".into());
-        }
+    if biggest >= u32::MAX as u64 && platform::is_fat32(destination) {
+        return Some("That drive is FAT32 and cannot hold files over 4 GB".into());
     }
     match free_space(destination) {
         Some(free) if free < total + (50 << 20) => Some(format!("Not enough space: {} needed, {} free", size(total), size(free))),
@@ -388,7 +379,8 @@ pub fn size(bytes: u64) -> String {
 /// A folder name part without characters drives cannot store.
 pub fn clean(text: &str) -> String {
     let safe: String = text.chars().map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { ' ' } else { c }).collect();
-    safe.split_whitespace().collect::<Vec<_>>().join(" ").trim_matches('.').to_string()
+    // Windows refuses names that end in a dot or a space
+    safe.split_whitespace().collect::<Vec<_>>().join(" ").trim_matches(|c| c == '.' || c == ' ').to_string()
 }
 
 pub fn folder_name(date: &str, project: &str, camera: &str) -> String {

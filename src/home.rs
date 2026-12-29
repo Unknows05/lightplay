@@ -535,9 +535,12 @@ pub fn show(ui: &mut Ui, app: &mut App, pal: Palette) {
     let mut run = None;
     let recordings: Vec<String> = page.recordings.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     egui::ScrollArea::vertical().id_salt("home-scroll").auto_shrink(false).show(ui, |ui| {
-        let shown: Vec<usize> =
-            (0..FOLDERS.len()).filter(|&i| app.settings.home_folders.iter().any(|f| f == FOLDERS[i].0)).collect();
-        let missing: Vec<usize> = (0..FOLDERS.len()).filter(|i| !shown.contains(i)).collect();
+        let offered = |i: &usize| FOLDERS[*i].0 != "recordings" || crate::platform::LINUX_EXTRAS;
+        let shown: Vec<usize> = (0..FOLDERS.len())
+            .filter(offered)
+            .filter(|&i| app.settings.home_folders.iter().any(|f| f == FOLDERS[i].0))
+            .collect();
+        let missing: Vec<usize> = (0..FOLDERS.len()).filter(offered).filter(|i| !shown.contains(i)).collect();
         let tiles = shown.len() + usize::from(!missing.is_empty());
         let gap = 30.0;
         let width = ui.available_width() - 40.0;

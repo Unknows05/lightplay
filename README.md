@@ -18,6 +18,11 @@ By [Unknows05](https://github.com/Unknows05).
 **More** (bottom right, or right-click the video) holds everything else, and
 *Help and shortcuts* lists the keys.
 
+## Windows and Mac
+Early builds are under [Releases](https://github.com/Unknows05/lightplay/releases):
+a setup wizard for Windows and a `.dmg` for Mac. Recording and the card icon near
+the clock are Linux only for now.
+
 ## Linux
     ./install.sh               # build and install into ~/.local, no sudo
     ./install.sh --uninstall

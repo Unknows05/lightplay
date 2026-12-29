@@ -531,7 +531,7 @@ fn copy_window(ctx: &egui::Context, f: &mut Footage, pal: Palette) {
             }
             for folder in folders.iter().filter(|p| p.is_dir()) {
                 if ui.link(folder.display().to_string()).on_hover_text("Show in Files").clicked() {
-                    let _ = std::process::Command::new("xdg-open").arg(folder).spawn().map(|mut c| std::thread::spawn(move || c.wait()));
+                    crate::platform::open_folder(folder);
                 }
             }
             if widgets::primary(ui, pal, "OK").clicked() {

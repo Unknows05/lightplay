@@ -253,7 +253,9 @@ fn page_body(ui: &mut Ui, app: &mut App, pal: Palette, page: Page, act: &mut Opt
             go(ui, pal, Page::Audio, "", act);
             go(ui, pal, Page::Subtitles, "", act);
             go(ui, pal, Page::Picture, "", act);
-            go(ui, pal, Page::Record, if app.recording.is_some() { "Recording" } else { "" }, act);
+            if crate::platform::LINUX_EXTRAS {
+                go(ui, pal, Page::Record, if app.recording.is_some() { "Recording" } else { "" }, act);
+            }
             go(ui, pal, Page::All, "", act);
         }
         Page::Speed => {

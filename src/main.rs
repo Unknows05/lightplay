@@ -1,4 +1,5 @@
 //! LightPlay: a video player with camera card copy and check.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
 mod awake;
@@ -10,6 +11,7 @@ mod home;
 mod import;
 mod more;
 mod mpv;
+mod platform;
 mod record;
 mod settings;
 mod system;
@@ -25,7 +27,12 @@ use eframe::egui;
 fn argument(raw: String) -> String {
     if let Some(rest) = raw.strip_prefix("file://") {
         let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-        return percent_decode(rest);
+        let path = percent_decode(rest);
+        // Windows links look like file:///C:/film.mp4
+        return match path.strip_prefix('/') {
+            Some(p) if cfg!(windows) && p.as_bytes().get(1) == Some(&b':') => p.to_string(),
+            _ => path,
+        };
     }
     if raw.contains("://") {
         return raw;
@@ -72,6 +79,10 @@ fn main() -> eframe::Result {
         system::install_watcher();
         return Ok(());
     }
+    // used to check a fresh install: can it load its parts and read this clip?
+    if args.first().is_some_and(|a| a == "--self-test") {
+        std::process::exit(self_test(args.get(1).map(String::as_str).unwrap_or_default()));
+    }
     let show_card = args.iter().any(|a| a == "--footage");
     let fullscreen = args.iter().any(|a| a == "/fullscreen" || a == "--fullscreen");
     let files: Vec<String> = args
@@ -80,16 +91,22 @@ fn main() -> eframe::Result {
         .map(argument)
         .collect();
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
+    let window = egui::ViewportBuilder::default()
+        .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/lightplay-256.png")).unwrap_or_default())
             .with_app_id("lightplay")
             .with_title("LightPlay")
             .with_inner_size([960.0, 620.0])
             .with_min_inner_size([520.0, 360.0])
-            // the app draws its own title bar, in the theme's colours
-            .with_decorations(false)
             .with_drag_and_drop(true)
-            .with_fullscreen(fullscreen),
+            .with_fullscreen(fullscreen);
+    // The app draws its own title bar in the theme's colours. macOS keeps its three buttons over it.
+    let window = if cfg!(target_os = "macos") {
+        window.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false)
+    } else {
+        window.with_decorations(false)
+    };
+    let options = eframe::NativeOptions {
+        viewport: window,
         renderer: eframe::Renderer::Glow,
         persist_window: false,
         ..Default::default()
@@ -97,13 +114,54 @@ fn main() -> eframe::Result {
     eframe::run_native("lightplay", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, files, show_card)?))))
 }
 
+/// Exit code 0 when the video library loads, opens the clip, and the helpers answer.
+fn self_test(clip: &str) -> i32 {
+    let mpv = match mpv::Mpv::new(&[("config", "no"), ("vo", "null"), ("ao", "null"), ("ytdl", "no")]) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("self-test: {e}");
+            return 1;
+        }
+    };
+    mpv.command(&["loadfile", clip]);
+    let started = std::time::Instant::now();
+    let loaded = loop {
+        if mpv.events().iter().any(|e| matches!(e, mpv::PlayerEvent::FileLoaded)) {
+            break true;
+        }
+        if started.elapsed().as_secs() > 30 {
+            break false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    if !loaded {
+        eprintln!("self-test: the clip did not load");
+        return 2;
+    }
+    for helper in ["ffmpeg", "ffprobe"] {
+        if !platform::tool(helper).arg("-version").output().is_ok_and(|o| o.status.success()) {
+            eprintln!("self-test: {helper} is missing");
+            return 3;
+        }
+    }
+    if clipinfo::thumbnail(std::path::Path::new(clip)).is_none() {
+        eprintln!("self-test: no picture from the clip");
+        return 4;
+    }
+    println!("self-test passed");
+    0
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn file_links_and_urls() {
         assert_eq!(super::argument("file:///tmp/My%20Film%20%231.mkv".into()), "/tmp/My Film #1.mkv");
+        if cfg!(windows) {
+            assert_eq!(super::argument("file:///C:/a.mp4".into()), "C:/a.mp4");
+        }
         assert_eq!(super::argument("https://example.com/a.mp4".into()), "https://example.com/a.mp4");
-        assert!(super::argument("a.mkv".into()).starts_with('/'));
+        assert!(std::path::Path::new(&super::argument("a.mkv".into())).is_absolute());
         assert_eq!(super::percent_decode("100%"), "100%");
     }
 }

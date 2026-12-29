@@ -92,15 +92,10 @@ impl Default for Settings {
     }
 }
 
-pub fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
-}
+pub use crate::platform::home;
 
 fn path() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".config"))
-        .join("lightplay/settings.json")
+    crate::platform::config_dir().join("lightplay/settings.json")
 }
 
 impl Settings {

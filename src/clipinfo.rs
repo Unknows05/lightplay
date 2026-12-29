@@ -2,7 +2,8 @@
 
 use crate::import::Item;
 use std::path::Path;
-use std::process::Command;
+use crate::platform;
+use chrono::{Local, NaiveDateTime, Offset, TimeZone};
 
 pub const THUMB: [usize; 2] = [240, 135];
 
@@ -17,36 +18,18 @@ pub struct Info {
 
 /// Seconds since 1970 to local (date, time).
 pub fn local(epoch: i64) -> (String, String) {
-    // SAFETY: localtime_r only writes into the zeroed struct we pass
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let t = epoch as libc::time_t;
-    unsafe { libc::localtime_r(&t, &mut tm) };
-    (
-        format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday),
-        format!("{:02}:{:02}", tm.tm_hour, tm.tm_min),
-    )
+    let time = Local.timestamp_opt(epoch, 0).single().unwrap_or_default();
+    (time.format("%Y-%m-%d").to_string(), time.format("%H:%M").to_string())
 }
 
 fn utc_offset(epoch: i64) -> i64 {
-    // SAFETY: as above
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let t = epoch as libc::time_t;
-    unsafe { libc::localtime_r(&t, &mut tm) };
-    tm.tm_gmtoff
+    Local.timestamp_opt(epoch, 0).single().map_or(0, |t| t.offset().fix().local_minus_utc() as i64)
 }
 
 /// "2026-12-27T18:03:00..." as if it were UTC.
 fn parse(text: &str) -> Option<i64> {
-    let n = |a: usize, b: usize| text.get(a..b)?.parse::<i32>().ok();
-    // SAFETY: timegm only reads the struct
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    tm.tm_year = n(0, 4)? - 1900;
-    tm.tm_mon = n(5, 7)? - 1;
-    tm.tm_mday = n(8, 10)?;
-    tm.tm_hour = n(11, 13)?;
-    tm.tm_min = n(14, 16)?;
-    tm.tm_sec = n(17, 19).unwrap_or(0);
-    Some(unsafe { libc::timegm(&mut tm) } as i64)
+    let read = NaiveDateTime::parse_from_str(text.get(0..19)?, "%Y-%m-%dT%H:%M:%S").ok()?;
+    Some(read.and_utc().timestamp())
 }
 
 fn wall(text: &str) -> Option<(String, String)> {
@@ -81,7 +64,7 @@ fn attribute<'a>(xml: &'a str, element: &str, name: &str) -> Option<&'a str> {
 }
 
 pub fn read(item: &Item, sidecar: Option<&Path>) -> Info {
-    let out = Command::new("ffprobe")
+    let out = platform::tool("ffprobe")
         .args(["-v", "quiet", "-print_format", "json", "-show_entries", "format=duration:format_tags:stream_tags=handler_name"])
         .arg(&item.path)
         .output();
@@ -115,8 +98,8 @@ pub fn thumbnail(path: &Path) -> Option<Vec<u8>> {
     let [w, h] = THUMB;
     let filter = format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:-1:-1");
     ["1", "0"].into_iter().find_map(|at| {
-        let out = Command::new("nice")
-            .args(["ffmpeg", "-v", "quiet", "-nostdin", "-threads", "1", "-ss", at, "-i"])
+        let out = platform::tool("ffmpeg")
+            .args(["-v", "quiet", "-nostdin", "-threads", "1", "-ss", at, "-i"])
             .arg(path)
             .args(["-frames:v", "1", "-vf", &filter, "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
             .output()

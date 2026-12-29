@@ -218,7 +218,8 @@ impl App {
         }
         let volume = settings.volume.to_string();
         let sub_scale = settings.sub_scale.to_string();
-        let hwdec = if settings.hardware_decoding { "vaapi-copy,auto-copy-safe" } else { "no" };
+        let automatic = if cfg!(target_os = "linux") { "vaapi-copy,auto-copy-safe" } else { "auto-copy-safe" };
+        let hwdec = if settings.hardware_decoding { automatic } else { "no" };
         // LIGHTPLAY_AO lets the test scripts run silently.
         let ao = std::env::var("LIGHTPLAY_AO").unwrap_or_default();
         let mut options = vec![
@@ -905,6 +906,9 @@ impl App {
 }
 
 fn intel_render_node() -> Option<String> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
     std::fs::read_dir("/sys/class/drm").ok()?.flatten().find_map(|entry| {
         let name = entry.file_name().into_string().ok()?;
         let vendor = std::fs::read_to_string(entry.path().join("device/vendor")).ok()?;

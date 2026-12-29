@@ -26,6 +26,7 @@ fn name_of(root: &Path, label: Option<&str>) -> String {
         .unwrap_or_else(|| "card".into())
 }
 
+#[cfg(target_os = "linux")]
 /// Every mounted removable drive listed by lsblk, including card readers on a dongle.
 fn removable(nodes: &[serde_json::Value], parent: bool, out: &mut Vec<(PathBuf, Option<String>, String)>) {
     for node in nodes {
@@ -57,6 +58,11 @@ pub fn cards() -> Vec<Card> {
             .map(|root| Card { name: name_of(&root, None), root, id: String::new() })
             .collect();
     }
+    system_cards()
+}
+
+#[cfg(target_os = "linux")]
+fn system_cards() -> Vec<Card> {
     let Ok(out) = std::process::Command::new("lsblk").args(["-J", "-o", "NAME,HOTPLUG,RM,TRAN,MOUNTPOINTS,LABEL,UUID"]).output()
     else {
         return Vec::new();
@@ -71,7 +77,70 @@ pub fn cards() -> Vec<Card> {
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(target_os = "macos")]
+fn system_cards() -> Vec<Card> {
+    std::fs::read_dir("/Volumes")
+        .into_iter()
+        .flatten()
+        .flatten()
+        // the startup drive is listed as a link
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .filter(|root| looks_like_camera(root))
+        .map(|root| {
+            let info = std::process::Command::new("diskutil").arg("info").arg(&root).output();
+            let text = info.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+            let id = text.lines().find_map(|l| l.trim().strip_prefix("Volume UUID:")).unwrap_or_default().trim().to_string();
+            Card { name: name_of(&root, None), root, id }
+        })
+        .collect()
+}
+
+/// What Windows knows about the drive a path is on.
+#[cfg(windows)]
+pub struct Volume {
+    pub label: String,
+    pub serial: u32,
+    pub filesystem: String,
+}
+
+#[cfg(windows)]
+pub fn volume(path: &Path) -> Option<Volume> {
+    let root = path.components().take(2).collect::<PathBuf>();
+    let name = crate::platform::wide(&root);
+    let (mut label, mut filesystem, mut serial) = ([0u16; 261], [0u16; 261], 0u32);
+    // SAFETY: every buffer is passed with its true length and outlives the call
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW(
+            name.as_ptr(), label.as_mut_ptr(), label.len() as u32, &mut serial,
+            std::ptr::null_mut(), std::ptr::null_mut(), filesystem.as_mut_ptr(), filesystem.len() as u32)
+    };
+    let text = |b: &[u16]| String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(0)]);
+    (ok != 0).then(|| Volume { label: text(&label), serial, filesystem: text(&filesystem) })
+}
+
+#[cfg(windows)]
+fn system_cards() -> Vec<Card> {
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    const REMOVABLE: u32 = 2;
+    // SAFETY: takes no arguments
+    let present = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|i| present & (1 << i) != 0)
+        .map(|i| PathBuf::from(format!("{}:\\", (b'A' + i) as char)))
+        // SAFETY: the name is zero terminated
+        .filter(|root| unsafe { GetDriveTypeW(crate::platform::wide(root).as_ptr()) } == REMOVABLE)
+        .filter(|root| looks_like_camera(root))
+        .map(|root| {
+            let found = volume(&root);
+            let label = found.as_ref().map(|v| v.label.clone());
+            let id = found.map(|v| format!("{:08X}", v.serial)).unwrap_or_default();
+            Card { name: name_of(&root, label.as_deref()), root, id }
+        })
+        .collect()
+}
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
