@@ -585,7 +585,7 @@ mod tests {
 
     #[test]
     fn folder_names() {
-        assert_eq!(folder_name("2026-12-27", " Rina / wedding ", "Sony: A7"), "2026-12-27 - Rina wedding - Sony A7");
+        assert_eq!(folder_name("2026-12-27", " client / event ", "Sony: A7"), "2026-12-27 - client event - Sony A7");
         assert_eq!(folder_name("2026-12-27", "", ".."), "2026-12-27");
     }
 }

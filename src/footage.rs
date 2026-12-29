@@ -469,7 +469,7 @@ fn form_window(ctx: &egui::Context, f: &mut Footage, destination: &str, act: &mu
                         ui.end_row();
                     }
                     ui.label("Project");
-                    ui.add(egui::TextEdit::singleline(&mut form.project).hint_text("Wedding Rina").desired_width(260.0).margin(FIELD));
+                    ui.add(egui::TextEdit::singleline(&mut form.project).hint_text("[client name]").desired_width(260.0).margin(FIELD));
                     ui.end_row();
                     ui.label("Camera");
                     ui.add(egui::TextEdit::singleline(&mut form.camera).hint_text("Sony A7").desired_width(260.0).margin(FIELD));
