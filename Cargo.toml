@@ -1,0 +1,22 @@
+[package]
+name = "lightplay"
+version = "0.1.2"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "A small video player with camera card copy and check"
+authors = ["Unknows05"]
+repository = "https://github.com/Unknows05/lightplay"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "x11", "wayland", "default_fonts"] }
+libloading = "0.8"
+libc = "0.2"
+blake3 = "1"
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+strip = true
+lto = "thin"
