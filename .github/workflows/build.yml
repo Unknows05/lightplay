@@ -53,8 +53,9 @@ jobs:
             --executable target/release/lightplay --executable /usr/bin/ffmpeg --executable /usr/bin/ffprobe \
             --library $lib/libmpv.so.1 --library $lib/libxkbcommon-x11.so.0 \
             --desktop-file lightplay.desktop --icon-file assets/lightplay-256.png --icon-filename lightplay
-          # the packing tool leaves JACK out, but not every system has it
-          cp -L $lib/libjack.so.0 $lib/libdb-5.3.so AppDir/usr/lib/
+          # the packing tool leaves these out, but not every system has them
+          cp -L $lib/libjack.so.0 $lib/libdb-5.3.so $lib/libusb-1.0.so.0 AppDir/usr/lib/
+          cp -L /lib/x86_64-linux-gnu/libcom_err.so.2 AppDir/usr/lib/
           patchelf --set-rpath '$ORIGIN' AppDir/usr/lib/libjack.so.0
           ./linuxdeploy --appdir AppDir --output appimage
       - uses: actions/upload-artifact@v4
