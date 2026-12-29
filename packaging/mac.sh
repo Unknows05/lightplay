@@ -14,6 +14,9 @@ cp "$(brew --prefix ffmpeg)/bin/ffmpeg" "$(brew --prefix ffmpeg)/bin/ffprobe" "$
 cp -L "$(brew --prefix mpv)/lib/libmpv.2.dylib" "$contents/Frameworks/"
 chmod u+w "$contents/MacOS/"* "$contents/Frameworks/"*
 
+# The library still carries its Homebrew address as its own name.
+install_name_tool -id @executable_path/../Frameworks/libmpv.2.dylib "$contents/Frameworks/libmpv.2.dylib"
+
 # Copy every library these need into the app, and point them at the copies.
 dylibbundler -b -of -cd -s "$(brew --prefix)/lib" -d "$contents/Frameworks" -p @executable_path/../Frameworks/ \
     -x "$contents/Frameworks/libmpv.2.dylib" -x "$contents/MacOS/ffmpeg" -x "$contents/MacOS/ffprobe" </dev/null

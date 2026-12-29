@@ -28,7 +28,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "openwith"; Description: "List LightPlay under ""Open with"" for video files"
 
 [Files]
-Source: "{#Stage}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+Source: "{#Stage}\*"; Excludes: "vulkan-1.dll"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+; only for computers whose graphics driver did not bring its own
+Source: "{#Stage}\vulkan-1.dll"; DestDir: "{app}"; Flags: ignoreversion; Check: not FileExists(ExpandConstant('{sys}\vulkan-1.dll'))
 
 [Icons]
 Name: "{group}\LightPlay"; Filename: "{app}\lightplay.exe"
