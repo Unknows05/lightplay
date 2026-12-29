@@ -16,6 +16,23 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
       - run: cargo test
 
+  readme-steps:
+    # the install steps from the README, on a Linux with nothing on it yet
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - run: apt-get update && apt-get install -y git curl build-essential ffmpeg libmpv2
+      - run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+      - run: |
+          . "$HOME/.cargo/env"
+          git clone "https://github.com/$GITHUB_REPOSITORY.git" lightplay
+          cd lightplay
+          git checkout "$GITHUB_SHA"
+          ./install.sh
+          "$HOME/.local/bin/lightplay" --version
+          ffmpeg -v error -f lavfi -i testsrc2=duration=3:size=320x180:rate=25 -pix_fmt yuv420p clip.mp4
+          "$HOME/.local/bin/lightplay" --self-test "$PWD/clip.mp4"
+
   windows:
     runs-on: windows-2022
     steps:
