@@ -47,6 +47,16 @@ cat > "$contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 
+# dylibbundler can write the same search path twice, and macOS then refuses the file.
+for file in "$contents/Frameworks/"* "$contents/MacOS/"*; do
+    otool -l "$file" | awk '/cmd LC_RPATH/{getline; getline; print $2}' | sort | uniq -c | while read -r count path; do
+        while [ "$count" -gt 1 ]; do
+            install_name_tool -delete_rpath "$path" "$file"
+            count=$((count - 1))
+        done
+    done
+done
+
 # Apple silicon refuses to run changed, unsigned code: sign it for no one in particular.
 find "$contents/Frameworks" "$contents/MacOS" -type f -exec codesign --force --sign - {} \;
 codesign --force --sign - "$app"
