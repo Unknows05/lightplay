@@ -29,13 +29,32 @@ changes anything on your card.
 ## Which computers?
 | | |
 |---|---|
-| **Linux** | Ready. Made and used on Ubuntu 24.04. |
+| **Linux** | Ready. [Download](https://github.com/Unknows05/lightplay/releases/latest) |
 | **Windows** | Still being developed. A download will appear here when it is ready. |
 | **Mac** | Still being developed. A download will appear here when it is ready. |
 
-## Install on Linux (Ubuntu)
+## Install on Linux
 
-You only do this once. It takes a few minutes, mostly waiting.
+Pick **one** of the two ways. The first is the easiest.
+
+### Way 1: Download the app (no Terminal)
+
+For a 64-bit PC with Ubuntu 22.04 or newer, Debian 12 or newer, or a system based on them.
+Everything LightPlay needs is inside the one file.
+
+1. **[Download LightPlay](https://github.com/Unknows05/lightplay/releases/latest/download/LightPlay-x86_64.AppImage)** (about 90 MB).
+2. Open your **Downloads** folder, right-click the file, and choose **Properties**.
+3. Switch on **Executable as Program**, then close that window.
+4. **Double-click** the file. LightPlay opens.
+5. Press **Add LightPlay** when it asks. It is now in your applications like any other app, and you can delete the download.
+
+**Update:** download the new file, open it, then go to **Settings** and press **Remove LightPlay from your applications**, then **Add LightPlay to your applications**. Your settings are kept.
+
+**Remove it:** **Settings > Remove LightPlay from your applications**.
+
+### Way 2: Install with the Terminal (Ubuntu 24.04)
+
+This builds LightPlay on your computer. You only do it once. It takes a few minutes, mostly waiting.
 
 **1. Open the Terminal.** Press `Ctrl` + `Alt` + `T`.
 
@@ -63,20 +82,15 @@ cd lightplay
 
 **5. Done.** Press the `Super` (Windows) key, type **LightPlay**, and open it.
 
-### Update to the newest version
-```sh
-cd ~/lightplay && git pull && ./install.sh
-```
+**Update:** `cd ~/lightplay && git pull && ./install.sh`
 
-### Remove it
-```sh
-cd ~/lightplay && ./install.sh --uninstall
-```
+**Remove it:** `cd ~/lightplay && ./install.sh --uninstall`
 
-### If something goes wrong
-- **`cargo: command not found`**: close the Terminal, open it again, and repeat step 4.
-- **The video is black** (common in a virtual machine): start it with
-  `LIGHTPLAY_MPV_OPTS=gpu-dumb-mode=yes ~/.local/bin/lightplay`
+## If something goes wrong
+- **Nothing happens when you double-click the downloaded file:** check step 3, that it may run as a program.
+- **`cargo: command not found`** (Way 2): close the Terminal, open it again, and repeat step 4.
+- **The video is black** (common in a virtual machine): start LightPlay with
+  `LIGHTPLAY_MPV_OPTS=gpu-dumb-mode=yes` in front of the command.
 - **Screen recording does not work:** on the login screen, choose *Ubuntu on Xorg*.
 - Anything else: [open an issue](https://github.com/Unknows05/lightplay/issues) and say what you saw.
 
