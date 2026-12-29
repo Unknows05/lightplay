@@ -453,10 +453,29 @@ fn dialogs(ctx: &egui::Context, app: &mut App) {
                     && widgets::switch(ui, pal, &mut app.settings.card_watch, "Show an icon near the clock when a camera card is plugged in").changed()
                 {
                     app.settings.save();
-                    crate::system::apply_watcher(app.settings.card_watch);
+                    crate::system::apply_helper();
                 }
                 if widgets::switch(ui, pal, &mut app.settings.show_recent, "Show recently played on Home").changed() {
                     app.settings.save();
+                }
+                if crate::platform::LINUX_EXTRAS {
+                    ui.separator();
+                    if widgets::switch(ui, pal, &mut app.settings.record_icon, "Show a record button near the clock").changed() {
+                        app.settings.save();
+                        crate::system::apply_helper();
+                    }
+                    ui.label("Keys to start and stop recording the screen, anywhere:");
+                    ui.horizontal_wrapped(|ui| {
+                        for (keys, label) in [("", "Off"), ("<Control><Alt>r", "Ctrl+Alt+R"), ("<Control><Alt>s", "Ctrl+Alt+S"), ("<Super><Shift>r", "Super+Shift+R")] {
+                            if ui.selectable_label(app.settings.record_hotkey == keys, label).clicked() {
+                                match crate::system::set_hotkey(keys) {
+                                    Ok(()) => app.settings.record_hotkey = keys.to_string(),
+                                    Err(why) => app.say(why),
+                                }
+                            }
+                        }
+                    });
+                    ui.separator();
                 }
                 if crate::platform::package().is_some() {
                     if !crate::system::installed() {
@@ -518,6 +537,12 @@ fn dialogs(ctx: &egui::Context, app: &mut App) {
 }
 
 fn keyboard(ctx: &egui::Context, app: &mut App) {
+    if app.record_page.is_some() && !app.menu.open && app.dialog == Dialog::None {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && app.record_page.as_mut().is_some_and(|p| p.escape()) {
+            app.record_page = None;
+        }
+        return;
+    }
     let footage_shown = app.footage.is_some() && !app.footage_hidden;
     if footage_shown && !app.menu.open && app.dialog == Dialog::None {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && app.footage.as_mut().is_some_and(|f| f.escape()) {
@@ -629,7 +654,7 @@ fn title_bar(ui: &mut Ui, app: &mut App, pal: Palette) {
         app.run(ui.ctx(), Cmd::DarkMode);
     }
     let right = area.left();
-    let watching = !app.on_home() && app.footage.as_ref().is_none_or(|_| app.footage_hidden);
+    let watching = !app.on_home() && app.record_page.is_none() && app.footage.as_ref().is_none_or(|_| app.footage_hidden);
     let mut left = rect.left() + inset + 46.0;
     if watching {
         let area = Rect::from_min_size(pos2(left, rect.center().y - 15.0), vec2(72.0, 30.0));
@@ -682,6 +707,7 @@ fn nav_bar(ui: &mut Ui, app: &mut App, pal: Palette, centre: egui::Pos2) {
         let on = match i {
             0 => app.on_home(),
             1 => on_footage,
+            2 => app.record_page.is_some(),
             3 => app.settings.playlist,
             _ => false,
         };
@@ -694,7 +720,7 @@ fn nav_bar(ui: &mut Ui, app: &mut App, pal: Palette, centre: egui::Pos2) {
             match i {
                 0 => app.go_home(ui.ctx()),
                 1 => app.run(ui.ctx(), Cmd::CardFootage),
-                2 => app.menu.show_page(Page::Record),
+                2 => app.run(ui.ctx(), Cmd::RecordScreen),
                 3 => app.run(ui.ctx(), Cmd::TogglePlaylist),
                 _ => app.run(ui.ctx(), Cmd::Options),
             }
@@ -951,8 +977,8 @@ impl eframe::App for App {
                 });
                 top_height += menu.response.rect.height();
             }
-            let video_page = !self.on_home() && (self.footage.is_none() || self.footage_hidden);
-            if (self.settings.show_bar && video_page) || self.recording.is_some() {
+            let video_page = !self.on_home() && self.record_page.is_none() && (self.footage.is_none() || self.footage_hidden);
+            if (self.settings.show_bar && video_page) || (self.recording.is_some() && self.record_page.is_none()) {
                 let bar = egui::TopBottomPanel::bottom("bar").frame(bar_frame).show_separator_line(false)
                     .show(ctx, |ui| bottom_bar(ui, self, pal));
                 bar_height = bar.response.rect.height();
@@ -972,7 +998,7 @@ impl eframe::App for App {
                 .show_separator_line(false)
                 .show(ctx, |ui| drawer(ui, self));
         }
-        let menu_page = self.on_home() || (self.footage.is_some() && !self.footage_hidden);
+        let menu_page = self.on_home() || self.record_page.is_some() || (self.footage.is_some() && !self.footage_hidden);
         if !self.fullscreen && menu_page && screen.width() < NAV_IN_TITLE {
             egui::TopBottomPanel::top("nav").exact_height(46.0).frame(egui::Frame::new().fill(pal.panel)).show_separator_line(false)
                 .show(ctx, |ui| nav_bar(ui, self, pal, ui.max_rect().center()));
@@ -982,7 +1008,10 @@ impl eframe::App for App {
             if !self.fullscreen {
                 self.chrome = screen.size() - ui.available_size();
             }
-            if self.footage.is_some() && !self.footage_hidden {
+            if self.record_page.is_some() {
+                self.home.left();
+                crate::recorder_page::show(ui, self, pal);
+            } else if self.footage.is_some() && !self.footage_hidden {
                 self.home.left();
                 crate::footage::show(ui, self, pal);
             } else if self.on_home() {

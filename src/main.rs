@@ -14,6 +14,7 @@ mod mpv;
 mod panel;
 mod platform;
 mod record;
+mod recorder_page;
 mod settings;
 mod system;
 mod theme;
@@ -84,11 +85,33 @@ fn main() -> eframe::Result {
     if args.first().is_some_and(|a| a == "--self-test") {
         std::process::exit(self_test(args.get(1).map(String::as_str).unwrap_or_default()));
     }
+    // the recorder and the key that drives it open no window either
+    if args.first().is_some_and(|a| a == "--record") {
+        record::run(args.get(1).map(String::as_str).unwrap_or_default());
+        return Ok(());
+    }
+    if args.first().is_some_and(|a| a == "--record-toggle") {
+        if let Err(why) = record::toggle() {
+            let _ = std::process::Command::new("notify-send").args(["-a", "LightPlay", "LightPlay", &why]).status();
+        }
+        return Ok(());
+    }
+    if args.first().is_some_and(|a| a == "--set-hotkey") {
+        let keys = args.get(1).filter(|k| *k != "off").map(String::as_str).unwrap_or_default();
+        match system::set_hotkey(keys) {
+            Ok(()) => return Ok(()),
+            Err(why) => {
+                eprintln!("lightplay: {why}");
+                std::process::exit(1);
+            }
+        }
+    }
     let show_card = args.iter().any(|a| a == "--footage");
+    let show_recorder = args.iter().any(|a| a == "--record-page");
     let fullscreen = args.iter().any(|a| a == "/fullscreen" || a == "--fullscreen");
     let files: Vec<String> = args
         .into_iter()
-        .filter(|a| a != "/fullscreen" && a != "--fullscreen" && a != "--footage")
+        .filter(|a| a != "/fullscreen" && a != "--fullscreen" && a != "--footage" && a != "--record-page")
         .map(argument)
         .collect();
 
@@ -112,7 +135,17 @@ fn main() -> eframe::Result {
         persist_window: false,
         ..Default::default()
     };
-    eframe::run_native("lightplay", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, files, show_card)?))))
+    eframe::run_native(
+        "lightplay",
+        options,
+        Box::new(move |cc| {
+            let mut app = app::App::new(cc, files, show_card)?;
+            if show_recorder {
+                app.show_recorder(record::Source::Screen, &cc.egui_ctx);
+            }
+            Ok(Box::new(app))
+        }),
+    )
 }
 
 /// Exit code 0 when the video library loads, opens the clip, and the helpers answer.

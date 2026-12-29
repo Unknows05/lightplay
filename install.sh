@@ -12,6 +12,7 @@ icons="$prefix/share/icons/hicolor/scalable/apps"
 
 if [ "${1:-}" = "--uninstall" ]; then
     rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/lightplay-cards.desktop"
+    "$prefix/bin/lightplay" --set-hotkey off 2>/dev/null || true
     pkill -u "$(id -u)" -f -- "$prefix/bin/lightplay --watch-cards" || true
     rm -rf "$lib"
     rm -f "$prefix/bin/lightplay" "$apps/lightplay.desktop" "$icons/lightplay.svg"

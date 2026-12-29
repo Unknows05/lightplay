@@ -152,7 +152,7 @@ impl Home {
 }
 
 /// Newest first.
-fn recordings() -> Vec<PathBuf> {
+pub fn recordings() -> Vec<PathBuf> {
     let mut found: Vec<(std::time::SystemTime, PathBuf)> = ["Videos/lightplay", "Music/lightplay"]
         .iter()
         .flat_map(|d| std::fs::read_dir(home().join(d)).into_iter().flatten().flatten())

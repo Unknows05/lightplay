@@ -53,6 +53,12 @@ pub struct Settings {
     pub screenshot_dir: String,
     pub record_microphone: bool,
     pub record_computer: bool,
+    /// 0 small, 1 good, 2 best
+    pub record_quality: u8,
+    /// a record button near the clock
+    pub record_icon: bool,
+    /// keys that start and stop a screen recording anywhere, or empty
+    pub record_hotkey: String,
     pub recent: Vec<String>,
     pub favorites: Vec<String>,
     /// (file, seconds), newest first
@@ -88,6 +94,9 @@ impl Default for Settings {
             screenshot_dir: home().join("Pictures").to_string_lossy().into_owned(),
             record_microphone: true,
             record_computer: false,
+            record_quality: 1,
+            record_icon: true,
+            record_hotkey: String::new(),
             recent: Vec::new(),
             favorites: Vec::new(),
             positions: Vec::new(),

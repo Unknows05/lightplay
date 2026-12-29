@@ -26,6 +26,12 @@ renames or changes anything on your card. Photos stay on the card unless you swi
 - Records your screen, camera or sound
 - A light look and a dark blue look
 
+## Recording (Linux)
+**Record** shows the screen or camera before you start, a microphone level bar, a
+3-second count-down and three qualities. A button near the clock records the whole
+screen without opening LightPlay, and you can give it a key in **Settings**.
+Screen recording needs the Xorg desktop session.
+
 ## Which computers?
 | | |
 |---|---|

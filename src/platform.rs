@@ -16,7 +16,6 @@ pub fn package() -> Option<PathBuf> {
 }
 
 /// The file to start LightPlay with. Inside a package the program itself sits in a temporary folder.
-#[cfg(target_os = "linux")]
 pub fn app_path() -> Option<PathBuf> {
     package().or_else(|| std::env::current_exe().ok())
 }

@@ -16,7 +16,10 @@ mod elsewhere {
         false
     }
     pub fn watch() {}
-    pub fn apply_watcher(_on: bool) {}
+    pub fn apply_helper() {}
+    pub fn set_hotkey(_keys: &str) -> Result<(), String> {
+        Err("Hotkeys are only available on Linux for now".into())
+    }
     pub fn installed() -> bool {
         true
     }
@@ -31,6 +34,7 @@ mod elsewhere {
 mod linux {
     use crate::card::{self, Card};
     use crate::platform;
+    use crate::record;
     use crate::settings::{home, Settings};
     use ksni::blocking::TrayMethods;
     use std::io::{Read, Seek, Write};
@@ -68,6 +72,75 @@ mod linux {
 
     fn autostart() -> PathBuf {
         config().join("autostart/lightplay-cards.desktop")
+    }
+
+    /// The record button near the clock.
+    struct Recorder {
+        /// seconds recorded so far, while recording
+        running: Option<u64>,
+    }
+
+    impl Recorder {
+        fn press(&self) {
+            if let Err(why) = record::toggle() {
+                let _ = Command::new("notify-send").args(["-a", "LightPlay", "LightPlay", &why]).status();
+            }
+        }
+    }
+
+    /// A red square on a clear background, as alpha, red, green, blue bytes.
+    fn stop_picture() -> ksni::Icon {
+        let side = 22;
+        let data = (0..side * side)
+            .flat_map(|i| {
+                let (x, y) = (i % side, i / side);
+                if (4..18).contains(&x) && (4..18).contains(&y) { [255, 230, 60, 50] } else { [0; 4] }
+            })
+            .collect();
+        ksni::Icon { width: side, height: side, data }
+    }
+
+    impl ksni::Tray for Recorder {
+        fn id(&self) -> String {
+            "lightplay-record".into()
+        }
+        fn title(&self) -> String {
+            match self.running {
+                Some(s) => format!("Recording {:02}:{:02}", s / 60, s % 60),
+                None => "Record the screen".into(),
+            }
+        }
+        fn icon_name(&self) -> String {
+            if self.running.is_some() { String::new() } else { "media-record-symbolic".into() }
+        }
+        fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+            if self.running.is_some() { vec![stop_picture()] } else { Vec::new() }
+        }
+        fn activate(&mut self, _x: i32, _y: i32) {
+            self.press();
+        }
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            use ksni::menu::StandardItem;
+            let label = match self.running {
+                Some(_) => "Stop and save".to_string(),
+                None => "Record whole screen".to_string(),
+            };
+            vec![
+                StandardItem { label, activate: Box::new(|t: &mut Self| t.press()), ..Default::default() }.into(),
+                StandardItem {
+                    label: "Recording settings...".into(),
+                    activate: Box::new(|_: &mut Self| {
+                        if let Some(exe) = platform::app_path() {
+                            if let Ok(mut child) = Command::new(exe).arg("--record-page").spawn() {
+                                std::thread::spawn(move || child.wait());
+                            }
+                        }
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            ]
+        }
     }
 
     fn space(card: &Card) -> String {
@@ -125,21 +198,108 @@ mod linux {
         let _ = lock.set_len(0);
         let _ = write!(lock, "{}", std::process::id());
         let mut shown: Option<(Card, ksni::blocking::Handle<Tray>)> = None;
-        loop {
-            let card = card::cards().into_iter().next();
-            if shown.as_ref().map(|s| &s.0) != card.as_ref() {
-                if let Some((_, handle)) = shown.take() {
+        let mut button: Option<ksni::blocking::Handle<Recorder>> = None;
+        for tick in 0u64.. {
+            // read again each time, so switches in Settings work at once
+            let settings = Settings::load();
+            if settings.record_icon && button.is_none() {
+                button = Recorder { running: None }.spawn().map_err(|e| eprintln!("lightplay: cannot show the record button: {e}")).ok();
+            } else if !settings.record_icon {
+                if let Some(handle) = button.take() {
                     handle.shutdown().wait();
                 }
-                if let Some(card) = card {
-                    match (Tray { card: card.clone() }).spawn() {
-                        Ok(handle) => shown = Some((card, handle)),
-                        Err(e) => eprintln!("lightplay: cannot show the card icon: {e}"),
+            }
+            if let Some(handle) = &button {
+                let running = record::active().map(|a| a.seconds() as u64);
+                handle.update(|r: &mut Recorder| r.running = running);
+            }
+            if tick % 3 == 0 {
+                let card = if settings.card_watch { card::cards().into_iter().next() } else { None };
+                if shown.as_ref().map(|s| &s.0) != card.as_ref() {
+                    if let Some((_, handle)) = shown.take() {
+                        handle.shutdown().wait();
+                    }
+                    if let Some(card) = card {
+                        match (Tray { card: card.clone() }).spawn() {
+                            Ok(handle) => shown = Some((card, handle)),
+                            Err(e) => eprintln!("lightplay: cannot show the card icon: {e}"),
+                        }
                     }
                 }
             }
-            std::thread::sleep(Duration::from_secs(3));
+            std::thread::sleep(Duration::from_secs(1));
         }
+    }
+
+    const KEYS_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys";
+    const OUR_KEY: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/lightplay-record/";
+
+    fn gsettings(args: &[&str]) -> Result<String, String> {
+        let out = Command::new("gsettings").args(args).output().map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+
+    /// "['/a/', '/b/']" or "@as []" to its entries.
+    fn list(text: &str) -> Vec<String> {
+        text.split('\'').skip(1).step_by(2).map(str::to_string).collect()
+    }
+
+    /// gsettings reads a value as written text: wrap it so it is taken whole.
+    fn quoted(text: &str) -> String {
+        format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+    }
+
+    /// The same keys are written in more than one way.
+    fn plain(keys: &str) -> String {
+        keys.to_lowercase().replace("<primary>", "<control>").replace("<ctrl>", "<control>")
+    }
+
+    /// Is some other shortcut already on these keys?
+    fn taken(keys: &str) -> bool {
+        let wanted = plain(keys);
+        let used = |text: &str| list(text).iter().any(|k| plain(k) == wanted);
+        let system = ["org.gnome.settings-daemon.plugins.media-keys", "org.gnome.shell.keybindings",
+            "org.gnome.desktop.wm.keybindings", "org.gnome.mutter.keybindings"];
+        if system.iter().any(|s| gsettings(&["list-recursively", s]).is_ok_and(|t| t.lines().any(used))) {
+            return true;
+        }
+        list(&gsettings(&["get", KEYS_SCHEMA, "custom-keybindings"]).unwrap_or_default()).iter().filter(|p| *p != OUR_KEY).any(|path| {
+            let entry = format!("{KEYS_SCHEMA}.custom-keybinding:{path}");
+            gsettings(&["get", &entry, "binding"]).is_ok_and(|t| used(&t))
+        })
+    }
+
+    /// Give GNOME the shortcut, or take it away (empty). Other shortcuts are left alone.
+    pub fn set_hotkey(keys: &str) -> Result<(), String> {
+        if !keys.is_empty() && taken(keys) {
+            return Err("Those keys are already used by another shortcut".into());
+        }
+        let mut paths = list(&gsettings(&["get", KEYS_SCHEMA, "custom-keybindings"])?);
+        paths.retain(|p| p != OUR_KEY);
+        let entry = format!("{KEYS_SCHEMA}.custom-keybinding:{OUR_KEY}");
+        if keys.is_empty() {
+            for name in ["name", "command", "binding"] {
+                let _ = gsettings(&["reset", &entry, name]);
+            }
+        } else {
+            let kept = kept_package();
+            let exe = if platform::package().is_some() && kept.is_file() { Some(kept) } else { platform::app_path() };
+            let exe = exe.ok_or("Cannot find LightPlay")?;
+            gsettings(&["set", &entry, "name", &quoted("LightPlay: start or stop recording")])?;
+            gsettings(&["set", &entry, "command", &quoted(&format!("\"{}\" --record-toggle", exe.display()))])?;
+            gsettings(&["set", &entry, "binding", &quoted(keys)])?;
+            paths.push(OUR_KEY.to_string());
+        }
+        let value = format!("[{}]", paths.iter().map(|p| format!("'{p}'")).collect::<Vec<_>>().join(", "));
+        gsettings(&["set", KEYS_SCHEMA, "custom-keybindings", &value])?;
+        let mut settings = Settings::load();
+        settings.record_hotkey = keys.to_string();
+        settings.save();
+        Ok(())
     }
 
     fn stop_watcher() {
@@ -210,7 +370,8 @@ mod linux {
             ),
         )?;
         let _ = Command::new("update-desktop-database").arg(share().join("applications")).status();
-        if Settings::load().card_watch {
+        let settings = Settings::load();
+        if settings.card_watch || settings.record_icon {
             start_watcher(&target);
         }
         Ok(())
@@ -219,18 +380,21 @@ mod linux {
     /// Take LightPlay out of the applications again. Settings are kept.
     pub fn remove_package() {
         stop_watcher();
+        if !Settings::load().record_hotkey.is_empty() {
+            let _ = set_hotkey("");
+        }
         for file in [autostart(), menu_entry(), share().join("icons/hicolor/scalable/apps/lightplay.svg"), kept_package()] {
             let _ = std::fs::remove_file(file);
         }
         let _ = Command::new("update-desktop-database").arg(share().join("applications")).status();
     }
 
-    /// Make login start-up and the running watcher match the setting.
-    pub fn apply_watcher(on: bool) {
+    /// Make login start-up and the running helper match the switches in Settings.
+    pub fn apply_helper() {
         stop_watcher();
-        let file = autostart();
-        if !on {
-            let _ = std::fs::remove_file(file);
+        let settings = Settings::load();
+        if !settings.card_watch && !settings.record_icon {
+            let _ = std::fs::remove_file(autostart());
             return;
         }
         // a package should be started from its kept copy, not from wherever it was downloaded to
@@ -245,7 +409,7 @@ mod linux {
         stop_watcher();
         let file = autostart();
         let entry = format!(
-            "[Desktop Entry]\nType=Application\nName=LightPlay card watcher\nExec=\"{}\" --watch-cards\nIcon=lightplay\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
+            "[Desktop Entry]\nType=Application\nName=LightPlay helper\nExec=\"{}\" --watch-cards\nIcon=lightplay\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
             exe.display()
         );
         if let Some(dir) = file.parent() {
@@ -257,6 +421,19 @@ mod linux {
 
     /// Used by the installer.
     pub fn install_watcher() {
-        apply_watcher(Settings::load().card_watch);
+        apply_helper();
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn shortcut_lists_and_spellings() {
+            assert!(list("@as []").is_empty());
+            assert_eq!(list("['/a/', '/b c/']"), ["/a/", "/b c/"]);
+            assert_eq!(plain("<Primary><Alt>R"), plain("<Ctrl><alt>r"));
+            assert_eq!(quoted("\"/a b/x\" --go it's"), "'\"/a b/x\" --go it\\'s'");
+        }
     }
 }

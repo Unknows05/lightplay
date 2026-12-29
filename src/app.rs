@@ -9,7 +9,8 @@ use crate::commands::Cmd;
 use crate::more::Menu;
 use crate::theme;
 use crate::mpv::{Mpv, PlayerEvent};
-use crate::record::{Recording, Sounds, Source};
+use crate::record::{self, Source};
+use crate::recorder_page::RecordPage;
 use crate::settings::{home, AfterPlay, Settings};
 use crate::video::Video;
 use eframe::egui::{self, ViewportCommand};
@@ -215,7 +216,12 @@ pub struct App {
     /// the click that closed the More menu must not also pause the video
     pub swallow_click: bool,
     pub more_button: egui::Rect,
-    pub recording: Option<Recording>,
+    /// what is being recorded right now, by whichever process
+    pub recording: Option<record::Active>,
+    pub record_page: Option<RecordPage>,
+    /// when the newest result we have told about was written
+    record_seen: Option<std::time::SystemTime>,
+    record_checked: Instant,
     /// when the mouse last moved, for hiding it in full screen
     pub mouse_moved: Instant,
     last_save: Instant,
@@ -305,6 +311,9 @@ impl App {
             swallow_click: false,
             more_button: egui::Rect::NOTHING,
             recording: None,
+            record_page: None,
+            record_seen: record::last_done().map(|d| d.0),
+            record_checked: Instant::now(),
             mouse_moved: Instant::now(),
             last_save: Instant::now(),
             title: String::new(),
@@ -360,6 +369,7 @@ impl App {
         self.remember();
         self.current = index;
         self.at_home = false;
+        self.record_page = None;
         self.ended = false;
         self.status = Status::default();
         let start = self.settings.position(&file).filter(|_| self.settings.remember_position);
@@ -696,63 +706,54 @@ impl App {
                     crate::platform::show_in_folder(Path::new(file));
                 }
             }
-            RecordScreen => self.record(Source::Screen),
-            RecordCamera => self.record(Source::Camera),
-            RecordSound => self.record(Source::Sound),
-            StopRecording => {
-                if let Some(recording) = &mut self.recording {
-                    recording.stop();
-                }
-            }
+            RecordScreen => self.show_recorder(Source::Screen, ctx),
+            RecordCamera => self.show_recorder(Source::Camera, ctx),
+            RecordSound => self.show_recorder(Source::Sound, ctx),
+            StopRecording => record::stop(),
         }
     }
 
     /// True while the window shows the live camera picture.
-    pub fn previewing(&self) -> bool {
-        self.playlist.is_empty() && self.recording.as_ref().is_some_and(|r| r.preview.is_some())
-    }
-
-    fn record(&mut self, source: Source) {
-        if self.recording.is_some() {
-            self.say("Already recording. Stop it first.");
+    pub fn show_recorder(&mut self, tab: Source, ctx: &egui::Context) {
+        if !crate::platform::LINUX_EXTRAS {
+            self.say("Recording is only available on Linux for now");
             return;
         }
-        let sounds = Sounds {
-            microphone: self.settings.record_microphone,
-            computer: self.settings.record_computer,
-        };
-        match Recording::start(source, sounds) {
-            Ok(recording) => {
-                if let Some(port) = recording.preview {
-                    self.close_file();
-                    let address = format!("udp://127.0.0.1:{port}");
-                    self.mpv.command(&["loadfile", &address, "replace", "profile=low-latency,cache=no"]);
-                    self.mpv.set("pause", "no");
-                    self.at_home = false;
-                }
-                self.recording = Some(recording);
-                self.say(format!("Recording {}", source.name()));
-            }
-            Err(why) => self.say(why),
+        if self.status.loaded && !self.status.paused {
+            self.run(ctx, Cmd::Pause);
         }
+        if self.fullscreen {
+            self.run(ctx, Cmd::Fullscreen);
+        }
+        match &self.footage {
+            Some(f) if !f.busy() => self.footage = None,
+            Some(_) => self.footage_hidden = true,
+            None => {}
+        }
+        self.record_page = Some(RecordPage::new(tab, ctx));
     }
 
+    /// Follow recordings, whoever started them.
     fn poll_recording(&mut self) {
-        let Some(result) = self.recording.as_mut().and_then(Recording::poll) else { return };
-        if self.previewing() {
-            self.mpv.command(&["stop"]);
-            self.status = Status::default();
+        if self.record_checked.elapsed() < Duration::from_millis(400) {
+            return;
         }
-        self.recording = None;
-        match result {
-            Ok(file) => {
+        self.record_checked = Instant::now();
+        self.recording = record::active();
+        let Some((when, done)) = record::last_done() else { return };
+        if self.record_seen == Some(when) {
+            return;
+        }
+        self.record_seen = Some(when);
+        match done.file {
+            Some(file) => {
                 let file = file.to_string_lossy().into_owned();
                 self.settings.add_recent(&file);
                 self.settings.save();
                 let short = file.replacen(&*home().to_string_lossy(), "~", 1);
                 self.say(format!("Saved: {short}"));
             }
-            Err(why) => self.say(format!("Recording failed: {why}")),
+            None => self.say(format!("Recording failed: {}", done.problem)),
         }
     }
 
@@ -795,8 +796,9 @@ impl App {
     /// Called once per frame: take in mpv events and refresh what we show.
     /// Is the Home page what should be on screen?
     pub fn on_home(&self) -> bool {
-        (self.at_home || (self.current_file().is_none() && !self.previewing()))
+        (self.at_home || self.current_file().is_none())
             && (self.footage.is_none() || self.footage_hidden)
+            && self.record_page.is_none()
     }
 
     pub fn go_home(&mut self, ctx: &egui::Context) {
@@ -811,11 +813,13 @@ impl App {
             Some(_) => self.footage_hidden = true,
             None => {}
         }
+        self.record_page = None;
         self.at_home = true;
     }
 
     pub fn show_footage(&mut self, ctx: &egui::Context) {
         self.footage_hidden = false;
+        self.record_page = None;
         // nothing should keep playing behind the page
         if (self.footage.is_some() || !self.cards.is_empty()) && self.status.loaded && !self.status.paused {
             self.run(ctx, Cmd::Pause);
@@ -890,7 +894,7 @@ impl App {
         // Only a moving picture keeps the screen on; paused, stopped or music does not.
         let video = self.status.tracks.iter().any(|t| t.kind == "video" && t.selected);
         let watching = self.status.loaded && !self.status.paused && !self.ended && video;
-        self.awake.set(watching || self.recording.is_some());
+        self.awake.set(watching);
         if self.last_save.elapsed() > Duration::from_secs(10) {
             self.last_save = Instant::now();
             self.remember();
@@ -927,8 +931,9 @@ impl App {
             f.stop_and_wait();
         }
         self.awake.set(false);
-        if let Some(recording) = self.recording.take() {
-            recording.finish();
+        // with no icon and no key there would be no way left to stop it
+        if record::active().is_some() && !self.settings.record_icon && self.settings.record_hotkey.is_empty() {
+            record::stop();
         }
         self.remember();
         self.settings.save();
