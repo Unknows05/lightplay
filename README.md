@@ -56,7 +56,7 @@ Everything LightPlay needs is inside the one file.
 
 **Update:** download the new file, open it, then go to **Settings** and press **Remove LightPlay from your applications**, then **Add LightPlay to your applications**. Your settings are kept.
 
-**Remove it:** **Settings > Remove LightPlay from your applications**.
+**Remove it:** see [Uninstall](#uninstall).
 
 ### Way 2: Install with the Terminal (Ubuntu 24.04)
 
@@ -90,7 +90,42 @@ cd lightplay
 
 **Update:** `cd ~/lightplay && git pull && ./install.sh`
 
-**Remove it:** `cd ~/lightplay && ./install.sh --uninstall`
+**Remove it:** see [Uninstall](#uninstall).
+
+## Uninstall
+
+Use the part that matches how you installed it.
+
+### If you downloaded the app (Way 1)
+1. Open **LightPlay**.
+2. Press **Settings** at the top.
+3. Press **Remove LightPlay from your applications**.
+4. Close LightPlay. If the file you downloaded is still in **Downloads**, move it to the Trash.
+
+If you never pressed **Add LightPlay**, just move the downloaded file to the Trash. If you chose a
+shortcut key or switched on the icons near the clock, set them to off in **Settings** first.
+
+### If you installed with the Terminal (Way 2)
+1. Close LightPlay.
+2. Open the Terminal (`Ctrl` + `Alt` + `T`), paste this line and press `Enter`:
+
+```sh
+cd ~/lightplay && ./install.sh --uninstall
+```
+
+3. To delete the downloaded code too: `rm -rf ~/lightplay`
+
+### What stays, and how to delete it
+Uninstalling keeps **your recordings** (in `Videos/lightplay` and `Music/lightplay`), the videos you
+copied from cards, and your settings.
+
+To delete the settings and the list of copied clips as well (your videos are not touched):
+
+```sh
+rm -rf ~/.config/lightplay ~/.local/share/lightplay ~/.cache/lightplay
+```
+
+The tools installed in Way 2 (`ffmpeg`, `libmpv2`, Rust) are left alone, because other apps may use them.
 
 ## If something goes wrong
 - **Nothing happens when you double-click the downloaded file:** check step 3, that it may run as a program.
